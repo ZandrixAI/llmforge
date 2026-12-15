@@ -8,16 +8,14 @@ This guide covers installing LLMForge on various platforms and configurations.
 - **PyTorch**: 2.0 or later
 - **Optional**: CUDA Toolkit (for GPU support), MLX (for Apple Silicon)
 
-!!! note "PyPI release pending"
-    The distribution name is `zandrix-llmforge`. It is not on PyPI
-    yet, so install from source (method 2 below) until the first
-    release is published. The import name and CLI stay `llmforge`.
-
 !!! tip "Quick Installation"
-    Once published, most users will simply run:
+    Most users just run:
     ```bash
     pip install zandrix-llmforge
     ```
+    Note the name: the plain `llmforge` name on PyPI belongs to an
+    unrelated package, so `pip install llmforge` does not install
+    this project. The import name and CLI stay `llmforge`.
 
 ---
 
@@ -34,7 +32,7 @@ This guide covers installing LLMForge on various platforms and configurations.
 
 ## Installation Methods
 
-### 1. PyPI (once published)
+### 1. PyPI (recommended)
 
 ```bash
 pip install zandrix-llmforge

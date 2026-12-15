@@ -27,16 +27,17 @@ A note on where this came from: LLMForge started as a clone of [mlx-lm](https://
 
 ## Installation
 
-**From source** for now. The PyPI distribution will be called
-`zandrix-llmforge` (the plain `llmforge` name on PyPI belongs to an
-unrelated package, so don't use it). Once it's published, install will
-be:
+Install it from PyPI:
 
 ```sh
 pip install zandrix-llmforge
 ```
 
-Until then:
+Note the name: the plain `llmforge` name on PyPI belongs to an
+unrelated package, so `pip install llmforge` does not install this
+project.
+
+Or install from source if you want the latest code:
 
 ```sh
 git clone https://github.com/ZandrixAI/llmforge.git

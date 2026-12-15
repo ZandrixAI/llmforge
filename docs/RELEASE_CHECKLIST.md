@@ -25,11 +25,8 @@ name on PyPI belongs to an unrelated package, so
 users to run it. The import package and CLI stay `llmforge`; only the
 distribution name in `pyproject.toml` (`[project] name`) differs.
 
-Checked 2026-12-15: `zandrix-llmforge` returned 404 from
-`https://pypi.org/simple/zandrix-llmforge/`, so no distribution exists
-under that name yet. A name that looks free can still be reserved or
-blocked by PyPI's similarity rules, so the first upload is the real
-test. Registering the project with the first upload claims the name.
+First published 2026-12-15: `zandrix-llmforge` 0.2.1 is live on
+PyPI and a clean `pip install zandrix-llmforge` was verified.
 
 ## Publishing to PyPI (first time)
 
@@ -87,8 +84,8 @@ release. Only the project owner should do the account/token parts.
    is expected for a real user install.
 7. Tag the release (`vX.Y.Z`), create the GitHub release with the
    changelog section as notes, and attach the wheel + sdist.
-8. Update the README install section to drop the "not on PyPI yet"
-   wording, in a small follow-up PR.
+8. After the first publish, update the README install section to
+   drop any "not on PyPI yet" wording, in a small follow-up PR.
 
 Longer term, Trusted Publishing (OIDC from GitHub Actions) is better
 than API tokens. It needs a publish workflow, which is blocked on the
