@@ -1,6 +1,15 @@
 # Acknowledgements
 
-LLMForge builds upon the pioneering work of the MLX Community and draws significant inspiration from [mlx-lm](https://github.com/ml-explore/mlx-lm). We are grateful for their contributions to democratizing LLM inference on Apple Silicon.
+LLMForge started as a clone of [mlx-lm](https://github.com/ml-explore/mlx-lm)
+and was built from it. The MLX community and the Apple MLX team wrote the
+original inference code and model implementations for Apple Silicon, and
+this project ports that foundation to PyTorch so it can run on CPU, GPU,
+MPS, and TPU. This project would not exist in its current form without
+mlx-lm, and we're grateful to everyone who built and maintains it.
+
+mlx-lm is MIT licensed (Copyright (c) 2023 Apple Inc.). The upstream
+copyright and permission notice for the derived portions is in
+[NOTICE.md](NOTICE.md).
 
 ## Individual Contributors
 
@@ -11,10 +20,10 @@ with a short description of your contribution(s) below. For example:
 
 ## Open Source Projects
 
-LLMForge leverages and is inspired by:
+LLMForge is built from, and depends on, the work of:
 
-- **Apple MLX Team**: For creating the MLX framework that inspired this PyTorch port
-- **MLX-LM Community**: For the foundational inference code and model implementations
+- **MLX-LM Community**: The upstream project LLMForge was cloned from — foundational inference code and model implementations
+- **Apple MLX Team**: For creating the MLX framework mlx-lm is built on
 - **Hugging Face**: For the Transformers library and model hub integration
 - **PyTorch Team**: For the underlying deep learning framework
 - **MLX Community**: For the extensive collection of optimized models in the [MLX Community](https://huggingface.co/mlx-community) Hub

@@ -7,7 +7,9 @@
 [![Python](https://img.shields.io/badge/python-3.10%2B-blue)](pyproject.toml)
 [![License](https://img.shields.io/badge/license-LLMForge%20Commercial-orange)](LICENSE)
 
-**LLMForge** is a powerful Python package for text generation and reinforcement learning self-improvement with large language models. Built on PyTorch, it supports CPU, GPU (CUDA), MPS (Apple Silicon), and TPU devices.
+**LLMForge** is a Python package for text generation and reinforcement learning self-improvement with large language models. Built on PyTorch, it supports CPU, GPU (CUDA), MPS (Apple Silicon), and TPU devices.
+
+A note on where this came from: LLMForge started as a clone of [mlx-lm](https://github.com/ml-explore/mlx-lm) by the MLX community and the Apple MLX team. I took that codebase and reworked it to run on PyTorch across CPU, GPU, MPS, and TPU, instead of only on Apple Silicon. A lot of the structure and model code traces back to mlx-lm, so credit where it's due — see [ACKNOWLEDGMENTS.md](ACKNOWLEDGMENTS.md) and [NOTICE.md](NOTICE.md).
 
 ## Key Features
 
@@ -25,15 +27,25 @@
 
 ## Installation
 
-**From source** (PyPI release coming — the `llmforge` name on PyPI
-currently belongs to an unrelated placeholder package, so
-`pip install llmforge` does not install this project yet):
+**From source** for now. The PyPI distribution will be called
+`zandrix-llmforge` (the plain `llmforge` name on PyPI belongs to an
+unrelated package, so don't use it). Once it's published, install will
+be:
+
+```sh
+pip install zandrix-llmforge
+```
+
+Until then:
 
 ```sh
 git clone https://github.com/ZandrixAI/llmforge.git
 cd llmforge
 pip install -e .
 ```
+
+Either way the import name and CLI stay the same: `import llmforge`
+and the `llmforge` command.
 
 ### Check your environment
 
@@ -237,12 +249,12 @@ the `tests/` directory for more example scripts:
 
 ## Acknowledgements
 
-LLMForge is built upon the pioneering work of the **MLX Community** and draws significant inspiration from [mlx-lm](https://github.com/ml-explore/mlx-lm). We are grateful for their contributions to democratizing LLM inference on Apple Silicon.
+LLMForge started as a clone of [mlx-lm](https://github.com/ml-explore/mlx-lm) and was built from it. The MLX community and the Apple MLX team did the original work on inference code and model implementations for Apple Silicon; this project ports that foundation to PyTorch so it runs on more hardware. Thank you to everyone who built and maintains mlx-lm.
 
 Specifically, we acknowledge:
 
-- **Apple MLX Team**: For creating the MLX framework that inspired this PyTorch port
-- **MLX-LM Community**: For the foundational inference code and model implementations that made this project possible
+- **MLX-LM Community**: The upstream project LLMForge was cloned from — foundational inference code and model implementations
+- **Apple MLX Team**: For creating the MLX framework mlx-lm is built on
 - **Hugging Face**: For the Transformers library and model hub integration
 - **PyTorch Team**: For the underlying deep learning framework
 - **MLX Community**: For the extensive collection of optimized models in the [MLX Community](https://huggingface.co/mlx-community) Hub
@@ -251,7 +263,7 @@ Specifically, we acknowledge:
 
 ## License
 
-This project is licensed under the **LLMForge Commercial License** - see the [LICENSE](LICENSE) file for details.
+This project is licensed under the **LLMForge Commercial License** - see the [LICENSE](LICENSE) file for details. Portions derived from mlx-lm remain under its MIT license; see [NOTICE.md](NOTICE.md).
 
 This license allows you to:
 - ✅ Use for personal or commercial purposes

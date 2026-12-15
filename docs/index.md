@@ -38,7 +38,7 @@ LLMForge is a comprehensive framework for large language model inference and rei
 ## Quick Install
 
 ```bash
-pip install llmforge
+pip install zandrix-llmforge
 ```
 
 Or install from source:
