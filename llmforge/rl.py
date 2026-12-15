@@ -17,7 +17,7 @@ except ImportError:  # torch/transformers not installed
         def __init__(self, *args, **kwargs):
             raise ImportError(
                 "RLEngine requires torch and transformers to run a model. "
-                "Install them with `pip install llmforge`, or run "
+                "Install them with `pip install zandrix-llmforge`, or run "
                 "`llmforge doctor` to see what is missing."
             )
 
