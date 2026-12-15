@@ -7,7 +7,7 @@ Get up and running with LLMForge in 5 minutes.
 ### Step 1: Install LLMForge
 
 ```bash
-pip install llmforge
+pip install zandrix-llmforge
 ```
 
 ### Step 2: Run Inference
