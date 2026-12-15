@@ -19,7 +19,12 @@ class RMSNorm(nn.Module):
         self.eps = eps
 
     def forward(self, x):
-        return x * torch.rsqrt(x.pow(2).mean(-1, keepdim=True) + self.eps) * self.weight
+        # Variance in float32 even when weights/activations are
+        # bf16/fp16 (the weight itself stays in storage dtype);
+        # the result is cast back to the activation dtype.
+        xf = x.float()
+        y = xf * torch.rsqrt(xf.pow(2).mean(-1, keepdim=True) + self.eps)
+        return (y * self.weight.float()).to(x.dtype)
 
 
 @dataclass

@@ -9,7 +9,7 @@ if __name__ != "__main__":
         "script-style integration test; run it directly, it loads a model"
     )
 
-"""Streamed Granite MoE vs the Phase 0 resident oracle, two budgets."""
+"""Streamed Granite MoE vs the bf16 resident oracle, two budgets."""
 
 import json
 import os
@@ -18,9 +18,13 @@ import subprocess
 import sys
 import time
 
+# Resident bf16 greedy ids (2026-12-15, P0 dtype change). The
+# Phase 0 oracle was float32 compute; bf16 tokens legitimately
+# differ from it after the first few tokens.
 ORACLE_IDS = [
-    2716, 297, 32, 203, 23269, 225, 34, 10066, 688, 313, 926, 297,
-    438, 322, 18926, 432, 45600, 3107, 203, 23269, 225, 34, 10066, 688,
+    2716, 297, 32, 203, 203, 1318, 18926, 432, 45600, 438, 2716,
+    297, 32, 203, 1318, 431, 1092, 18882, 1597, 312, 11285, 1075,
+    695, 551,
 ]
 MODEL = "ibm-granite/granite-3.1-1b-a400m-instruct"
 

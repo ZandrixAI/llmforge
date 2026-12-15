@@ -14,9 +14,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   load path that keeps MoE experts in the checkpoint on disk and
   fetches routed experts through a byte-budgeted LRU cache. The
   existing resident load path is unchanged and stays the default.
-  First supported family: Granite MoE on CPU, verified against the
-  resident run with identical greedy token ids at two budgets.
-  Inspired by FareedKhan-dev/kimi-k3-in-c (idea only, no code taken).
+  Supported families: Granite MoE (fused stacked experts, verified
+  against the resident run with identical greedy token ids at two
+  budgets) and OLMoE (separate gate/up/down experts; layout code and
+  synthetic tests in place, real-model streamed run not yet verified)
+  on CPU. Also fixed OLMoE routing picking the smallest router
+  weights instead of the largest, and OLMoE configs omitting
+  `rms_norm_eps` failing to load at all. Inspired by
+  FareedKhan-dev/kimi-k3-in-c (idea only, no code taken).
+- Weights now keep their checkpoint storage dtype instead of being
+  upcast to float32: a bf16/fp16 checkpoint stays bf16/fp16 in RAM
+  (resident and streamed), float32 stays float32. Granite MoE
+  resident peak RSS dropped from 5.67-5.79 GiB to 2.75 GiB, and
+  streamed at `memory_budget=1.0, expert_cache=0.25` from 1.27 GiB
+  to 0.95 GiB, with streamed output identical to the bf16 resident
+  run. Norm variance, RoPE angles, and router softmax still compute
+  in float32 internally.
 
 ## [0.2.1] - 2026-12-15
 

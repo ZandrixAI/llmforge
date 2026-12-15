@@ -19,7 +19,12 @@ class RMSNorm(nn.Module):
         self.eps = eps
 
     def forward(self, x):
-        return x * torch.rsqrt(x.pow(2).mean(-1, keepdim=True) + self.eps) * self.weight
+        # Variance in float32 even when weights/activations are
+        # bf16/fp16 (the weight itself stays in storage dtype);
+        # the result is cast back to the activation dtype.
+        xf = x.float()
+        y = xf * torch.rsqrt(xf.pow(2).mean(-1, keepdim=True) + self.eps)
+        return (y * self.weight.float()).to(x.dtype)
 
 
 @dataclass
@@ -29,10 +34,11 @@ class ModelArgs(BaseModelArgs):
     num_hidden_layers: int
     intermediate_size: int
     num_attention_heads: int
-    rms_norm_eps: float
     vocab_size: int
     num_experts: int
     num_experts_per_tok: int
+    # HF OLMoE configs omit rms_norm_eps; 1e-5 is the OlmoeConfig default.
+    rms_norm_eps: float = 1e-5
     norm_topk_prob: bool = False
     head_dim: Optional[int] = None
     max_position_embeddings: Optional[int] = None
@@ -123,14 +129,17 @@ class OlmoeSparseMoeBlock(nn.Module):
         B, L, D = x.shape
         x_flat = x.reshape(-1, D)
         router_logits = self.gate(x_flat)
-        routing_weights = torch.softmax(router_logits, dim=1)
+        routing_weights = torch.softmax(router_logits.float(), dim=1)
         k = self.top_k
-        indices = torch.topk(-routing_weights, k=k, dim=-1).indices.detach()
+        # Largest routing weights win. (mlx-lm's argpartition(-gates)
+        # idiom does not translate to topk(-gates), which would pick
+        # the smallest weights instead.)
+        indices = torch.topk(routing_weights, k=k, dim=-1).indices.detach()
         scores = torch.gather(routing_weights, -1, indices)
         if self.norm_topk_prob:
             scores = scores / scores.sum(dim=-1, keepdim=True)
         y = self.switch_mlp(x_flat, indices)
-        y = (y * scores[..., None]).sum(dim=-2)
+        y = (y * scores[..., None]).sum(dim=-2).to(y.dtype)
         return y.reshape(B, L, D)
 
 

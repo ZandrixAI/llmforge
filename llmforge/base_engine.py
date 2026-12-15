@@ -216,7 +216,7 @@ class BaseEngine:
         if streaming:
             # Expert weights live on disk, not in parameters().
             info = self.model.streaming_info
-            self.model_params += info["total_expert_bytes"] // 4
+            self.model_params += info["total_expert_params"]
         self._use_rust = False
         self._tensor_parallel = tensor_parallel
 

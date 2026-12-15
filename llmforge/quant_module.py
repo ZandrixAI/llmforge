@@ -62,7 +62,9 @@ class Linear4Bit(nn.Module):
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         weight = self._unpack()
-        return F.linear(x, weight, self.bias)
+        # Dequantized weight is float32; activations may be bf16/fp16
+        # now that checkpoints keep their storage dtype.
+        return F.linear(x.to(weight.dtype), weight, self.bias).to(x.dtype)
 
     def extra_repr(self):
         return f"in={self.in_features}, out={self.out_features}, bits=4"

@@ -259,6 +259,32 @@ def load_config(model_path: Path) -> dict:
     return config
 
 
+_STORAGE_DTYPES = (torch.bfloat16, torch.float16, torch.float32)
+
+
+def _checkpoint_dtype(weights, config):
+    """Floating dtype a checkpoint's weights are stored in.
+
+    The dominant floating dtype by bytes wins, so a bf16 checkpoint
+    stays bf16 in RAM instead of being upcast to float32 (which
+    doubled resident memory). float32 checkpoints stay float32.
+    Quantized checkpoints keep the historical float32 construction:
+    their packed tensors and scales are handled by the quantization
+    code paths, not by this dtype selection.
+    """
+    if config.get("quantization") or config.get("quantization_config"):
+        return torch.float32
+    by_bytes = {}
+    for tensor in weights.values():
+        if tensor.dtype in _STORAGE_DTYPES:
+            by_bytes[tensor.dtype] = by_bytes.get(tensor.dtype, 0) + (
+                tensor.numel() * tensor.element_size()
+            )
+    if not by_bytes:
+        return torch.float32
+    return max(by_bytes, key=by_bytes.get)
+
+
 def load_model(
     model_path: Path,
     lazy: bool = False,
@@ -320,7 +346,17 @@ def load_model(
 
     model_args = model_args_class.from_dict(config)
 
-    model = model_class(model_args)
+    # Build the model in the checkpoint's storage dtype (bf16/fp16
+    # stay bf16/fp16; float32 stays float32) so load_state_dict does
+    # not upcast every weight. Buffers created with an explicit
+    # dtype (RoPE frequencies) keep it.
+    storage_dtype = _checkpoint_dtype(weights, config)
+    previous_dtype = torch.get_default_dtype()
+    torch.set_default_dtype(storage_dtype)
+    try:
+        model = model_class(model_args)
+    finally:
+        torch.set_default_dtype(previous_dtype)
 
     if hasattr(model, "sanitize"):
         weights = model.sanitize(weights)
@@ -359,7 +395,15 @@ def load_model(
         pass
 
     model.eval()
-    model.load_state_dict(weights, strict=strict)
+    # Mixed-dtype checkpoints (e.g. float32 norms in a bf16 model)
+    # are cast to the storage dtype so activations have one dtype;
+    # assign=True then swaps the checkpoint tensors in as parameters
+    # instead of copying them, so peak RAM holds one copy of the
+    # weights, not the weights dict plus the model.
+    for key, tensor in weights.items():
+        if tensor.is_floating_point() and tensor.dtype != storage_dtype:
+            weights[key] = tensor.to(storage_dtype)
+    model.load_state_dict(weights, strict=strict, assign=True)
 
     return model, config
 

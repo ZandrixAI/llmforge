@@ -14,7 +14,7 @@ A note on where this came from: LLMForge started as a clone of [mlx-lm](https://
 ## Key Features
 
 - **Multi-Device Support**: Run models on CPU, CUDA GPUs, Apple MPS, or TPU with automatic device detection
-- **Expert Streaming**: run a MoE model under a memory budget (`memory_budget=8.0`, float GB) with experts streamed from disk through an LRU cache; verified on Granite MoE on CPU with output identical to the resident run (see the demo below)
+- **Expert Streaming**: run a MoE model under a memory budget (`memory_budget=8.0`, float GB) with experts streamed from disk through an LRU cache; verified on Granite MoE on CPU, OLMoE layout included (see the demo below)
 - **Quantization & Offloading**: 4/8-bit weight quantization (`bits=`) and layer offloading options for larger models. These paths exist in code but are not benchmarked yet
 - **RL Self-Improvement**: Improve outputs without fine-tuning using:
   - Self-critique (model critiques its own output)
@@ -182,14 +182,15 @@ normal `InferenceEngine` path and generated greedily
 
 ```text
  Paris.
-Paragraph 0 states that "Paris is the capital of France."
-Paragraph 0 states that
+
+The capital of France is Paris.
+Theodred II was a medieval B
 ```
 
-That was 24 tokens in 34.5 seconds (~1.4 s/token) with a peak RSS of
-5.79 GiB. Note the checkpoint is bf16 but the model currently runs in
-float32, which is why resident memory is well above the 2.67 GB
-download size. Chat mode answered `Paris.` to the same question.
+That was 24 tokens at ~1.8-2.0 s/token with a peak RSS of 2.75 GiB:
+the bf16 checkpoint now stays bf16 in RAM instead of being upcast to
+float32 (which cost 5.67-5.79 GiB before, with slightly different
+greedy text). Chat mode answered `Paris.` to the same question.
 Other MoE families in `llmforge/models/` share the fixed expert-routing
 code but have not had a verified end-to-end run yet.
 
@@ -207,13 +208,14 @@ engine = InferenceEngine(
 )
 ```
 
-At `memory_budget=8.0` peak RSS was 5.05 GiB at 2.60 s/token (95.6%
+At `memory_budget=4.0` peak RSS was 2.82 GiB at 1.71 s/token (95.4%
 expert-cache hit rate); at `memory_budget=1.0, expert_cache=0.25` it
-was 1.27 GiB at 3.99 s/token, against 5.67–5.79 GiB and ~1.4 s/token
-resident, with token ids identical to the resident run at both
-budgets. See [docs/guides/expert_streaming.md](docs/guides/expert_streaming.md)
-for what the budget covers, the current scope (Granite MoE, CPU,
-inference only), and the speed tradeoff.
+was 0.95 GiB at 2.23 s/token, against 2.75 GiB resident, with token
+ids identical to the bf16 resident run at both budgets. See
+[docs/guides/expert_streaming.md](docs/guides/expert_streaming.md)
+for what the budget covers, the current scope (Granite MoE verified,
+OLMoE layout included but not yet verified on the real checkpoint,
+CPU, inference only), and the speed tradeoff.
 
 Larger models like `Qwen/Qwen3-0.6B` (quickstart above) use the same API
 but have not been benchmarked here yet.
