@@ -157,7 +157,7 @@ graph TD
 ## Community
 
 - **GitHub**: [Star us on GitHub](https://github.com/ZandrixAI/llmforge)
-- **PyPI**: [Install from PyPI](https://pypi.org/project/llmforge/)
+- **PyPI**: [Install from PyPI](https://pypi.org/project/zandrix-llmforge/)
 - **Issues**: [Report bugs](https://github.com/ZandrixAI/llmforge/issues)
 
 ---
