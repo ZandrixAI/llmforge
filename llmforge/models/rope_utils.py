@@ -40,8 +40,8 @@ class RoPE(nn.Module):
             offset, offset + L, dtype=torch.float32, device=x.device
         )
         angles = torch.outer(positions, freqs)
-        cos = torch.cos(angles) * self.scale
-        sin = torch.sin(angles) * self.scale
+        cos = (torch.cos(angles) * self.scale).to(x.dtype)
+        sin = (torch.sin(angles) * self.scale).to(x.dtype)
 
         if self.traditional:
             # Traditional MLX-style: split half, unique freq per pair
@@ -112,8 +112,8 @@ class SuScaledRoPE(nn.Module):
             offset, offset + x.shape[1], dtype=torch.float32, device=x.device
         )
         angles = torch.outer(positions, freqs)
-        cos = torch.cos(angles)
-        sin = torch.sin(angles)
+        cos = torch.cos(angles).to(x.dtype)
+        sin = torch.sin(angles).to(x.dtype)
         x1 = x[..., : self.dim // 2]
         x2 = x[..., self.dim // 2 : self.dim]
         rx1 = x1 * cos - x2 * sin
@@ -174,8 +174,8 @@ class Llama3RoPE(nn.Module):
             offset, offset + x.shape[1], dtype=torch.float32, device=x.device
         )
         angles = torch.outer(positions, freqs)
-        cos = torch.cos(angles)
-        sin = torch.sin(angles)
+        cos = torch.cos(angles).to(x.dtype)
+        sin = torch.sin(angles).to(x.dtype)
         x1 = x[..., : self.dims // 2]
         x2 = x[..., self.dims // 2 : self.dims]
         rx1 = x1 * cos - x2 * sin
@@ -253,8 +253,8 @@ class YarnRoPE(nn.Module):
             offset, offset + x.shape[1], dtype=torch.float32, device=x.device
         )
         angles = torch.outer(positions, freqs)
-        cos = torch.cos(angles)
-        sin = torch.sin(angles)
+        cos = torch.cos(angles).to(x.dtype)
+        sin = torch.sin(angles).to(x.dtype)
         x1 = x[..., : self.dims // 2]
         x2 = x[..., self.dims // 2 : self.dims]
         rx1 = x1 * cos - x2 * sin

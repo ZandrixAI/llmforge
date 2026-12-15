@@ -1,9 +1,10 @@
 """Tests for the expert-streaming load path (memory_budget).
 
 No downloads: synthetic safetensors checkpoints in temp dirs, a tiny
-synthetic Granite MoE checkpoint streamed vs resident, and dispatch
-checks with mocks. The real Granite run lives in
-tests/test_streaming_granite.py (script-style, run directly).
+synthetic Granite and OLMoE MoE checkpoints streamed vs resident, and
+dispatch checks with mocks. The real-model runs live in
+tests/test_streaming_granite.py and tests/test_streaming_olmoe.py
+(script-style, run directly).
 """
 
 import importlib.util
@@ -259,6 +260,141 @@ class TestStreamingLoaderSynthetic(unittest.TestCase):
             with self.assertRaises(ValueError) as ctx:
                 load_streaming_model(tmp, memory_budget=8.0)
             self.assertIn("granitemoe", str(ctx.exception))
+            self.assertIn("olmoe", str(ctx.exception))
+
+
+def _tiny_olmoe_checkpoint(tmp, drop_expert=False, mlp_bias=False):
+    """Write a tiny synthetic OLMoE checkpoint (separate experts)."""
+    import torch
+    from safetensors.torch import save_file
+
+    from llmforge.models.olmoe import Model, ModelArgs
+
+    torch.manual_seed(0)
+    args = ModelArgs(
+        model_type="olmoe",
+        hidden_size=32,
+        num_hidden_layers=2,
+        intermediate_size=16,
+        num_attention_heads=4,
+        rms_norm_eps=1e-6,
+        vocab_size=97,
+        num_experts=4,
+        num_experts_per_tok=2,
+        num_key_value_heads=2,
+        tie_word_embeddings=False,
+    )
+    reference = Model(args).eval()
+    weights = {k: v.clone() for k, v in reference.state_dict().items()}
+    for layer in range(args.num_hidden_layers):
+        prefix = f"model.layers.{layer}.mlp"
+        for proj in ("gate_proj", "up_proj", "down_proj"):
+            stacked = weights.pop(f"{prefix}.switch_mlp.{proj}.weight")
+            for expert in range(args.num_experts):
+                if drop_expert and layer == 0 and expert == 0 and proj == "gate_proj":
+                    continue
+                weights[f"{prefix}.experts.{expert}.{proj}.weight"] = (
+                    stacked[expert].contiguous()
+                )
+    config = {
+        "model_type": "olmoe",
+        "hidden_size": 32,
+        "num_hidden_layers": 2,
+        "intermediate_size": 16,
+        "num_attention_heads": 4,
+        "rms_norm_eps": 1e-6,
+        "vocab_size": 97,
+        "num_experts": 4,
+        "num_experts_per_tok": 2,
+        "num_key_value_heads": 2,
+        "tie_word_embeddings": False,
+        "mlp_bias": mlp_bias,
+    }
+    Path(tmp, "config.json").write_text(json.dumps(config))
+    save_file(weights, str(Path(tmp) / "model.safetensors"))
+    return args, reference
+
+
+@unittest.skipUnless(HAS_TORCH, "requires torch")
+class TestStreamingOlmoeSynthetic(unittest.TestCase):
+    def test_streamed_matches_resident_two_budgets(self):
+        import torch
+
+        from llmforge.streaming_loader import load_streaming_model
+
+        with tempfile.TemporaryDirectory() as tmp:
+            _, reference = _tiny_olmoe_checkpoint(tmp)
+            inputs = torch.randint(0, 97, (1, 7))
+            with torch.no_grad():
+                expected = reference(inputs)
+            for budget, cache_gb in ((8.0, None), (0.26, 0.00001)):
+                model, _ = load_streaming_model(
+                    tmp, memory_budget=budget, expert_cache=cache_gb
+                )
+                with torch.no_grad():
+                    y = model(inputs)
+                self.assertTrue(torch.equal(y, expected), f"budget={budget}")
+                stats = model.streaming_stats()
+                self.assertEqual(stats["expert_layout"], "olmoe-separate")
+                self.assertEqual(stats["hits"] + stats["misses"], stats["fetches"])
+                if cache_gb is not None:
+                    self.assertGreater(stats["evictions"], 0)
+
+    def test_missing_expert_layout_errors(self):
+        from llmforge.streaming_loader import load_streaming_model
+
+        with tempfile.TemporaryDirectory() as tmp:
+            _tiny_olmoe_checkpoint(tmp, drop_expert=True)
+            with self.assertRaises(ValueError) as ctx:
+                load_streaming_model(tmp, memory_budget=8.0)
+            self.assertIn("experts.0.gate_proj.weight", str(ctx.exception))
+
+    def test_mlp_bias_errors(self):
+        from llmforge.streaming_loader import load_streaming_model
+
+        with tempfile.TemporaryDirectory() as tmp:
+            _tiny_olmoe_checkpoint(tmp, mlp_bias=True)
+            with self.assertRaises(ValueError) as ctx:
+                load_streaming_model(tmp, memory_budget=8.0)
+            self.assertIn("mlp_bias", str(ctx.exception))
+
+    def test_router_picks_largest_weights(self):
+        import torch
+
+        from llmforge.models.olmoe import ModelArgs, OlmoeSparseMoeBlock
+
+        args = ModelArgs(
+            model_type="olmoe", hidden_size=8, num_hidden_layers=1,
+            intermediate_size=4, num_attention_heads=2, rms_norm_eps=1e-6,
+            vocab_size=16, num_experts=4, num_experts_per_tok=2,
+        )
+        block = OlmoeSparseMoeBlock(args).eval()
+        with torch.no_grad():
+            block.gate.weight.zero_()
+            block.gate.weight[2, 0] = 10.0  # expert 2 wins for x0 > 0
+            block.gate.weight[1, 0] = 5.0   # expert 1 second
+            seen = {}
+            original = block.switch_mlp.forward
+
+            def spy(x, indices):
+                seen["indices"] = indices.clone()
+                return original(x, indices)
+
+            block.switch_mlp.forward = spy
+            block(torch.ones(1, 1, 8))
+        self.assertEqual(sorted(seen["indices"][0].tolist()), [1, 2])
+
+    def test_config_without_rms_norm_eps(self):
+        # Real HF OLMoE configs omit rms_norm_eps entirely.
+        from llmforge.models.olmoe import ModelArgs
+
+        args = ModelArgs.from_dict({
+            "model_type": "olmoe", "hidden_size": 8,
+            "num_hidden_layers": 1, "intermediate_size": 4,
+            "num_attention_heads": 2, "vocab_size": 16,
+            "num_experts": 4, "num_experts_per_tok": 2,
+        })
+        self.assertEqual(args.rms_norm_eps, 1e-5)
 
 
 @unittest.skipUnless(HAS_TORCH, "requires torch")
