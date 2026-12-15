@@ -172,6 +172,26 @@ python examples/quickstart.py HuggingFaceTB/SmolLM2-135M-Instruct --chat
 The capital of France is Paris.
 ```
 
+A real mixture-of-experts model has also been verified on CPU
+(2026-12-15, same environment, 4-core VM): IBM's
+`ibm-granite/granite-3.1-1b-a400m-instruct` (1.33B total parameters,
+32 experts per layer, top-8 routing, 24 layers) loaded through the
+normal `InferenceEngine` path and generated greedily
+(`temperature=0`, prompt `The capital of France is`):
+
+```text
+ Paris.
+Paragraph 0 states that "Paris is the capital of France."
+Paragraph 0 states that
+```
+
+That was 24 tokens in 34.5 seconds (~1.4 s/token) with a peak RSS of
+5.79 GiB. Note the checkpoint is bf16 but the model currently runs in
+float32, which is why resident memory is well above the 2.67 GB
+download size. Chat mode answered `Paris.` to the same question.
+Other MoE families in `llmforge/models/` share the fixed expert-routing
+code but have not had a verified end-to-end run yet.
+
 Larger models like `Qwen/Qwen3-0.6B` (quickstart above) use the same API
 but have not been benchmarked here yet.
 

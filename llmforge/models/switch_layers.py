@@ -4,23 +4,41 @@ import math
 
 import torch
 import torch.nn as nn
+import torch.nn.functional as F
 
 from .activations import swiglu
 
 
-def _gather_sort(x, indices):
-    *_, M = indices.shape
-    indices = indices.flatten()
-    order = torch.argsort(indices)
+def _grouped_expert_forward(x, indices, expert_fn):
+    """Run expert_fn(tokens, expert_id) once per routed expert.
+
+    x: (..., input_dims), indices: (..., top_k).
+    Returns (..., top_k, output_dims).
+
+    Grouping by expert avoids gathering a copy of every routed expert's
+    weights per token (weight[indices] materializes top_k copies of the
+    expert matrices), which dominated both time and memory for MoE
+    models. Each expert's weight is used as a view via F.linear.
+    """
+    *token_shape, top_k = indices.shape
+    tokens = x.reshape(-1, x.shape[-1])
+    flat_indices = indices.reshape(-1, top_k)
+    order = torch.argsort(flat_indices.flatten(), stable=True)
+    sorted_experts = flat_indices.flatten()[order]
+    counts = torch.bincount(
+        sorted_experts, minlength=int(sorted_experts.max()) + 1
+    ).tolist()
+    routed_tokens = tokens[order // top_k]
+    outputs = []
+    start = 0
+    for expert_id, count in enumerate(counts):
+        if count == 0:
+            continue
+        outputs.append(expert_fn(routed_tokens[start : start + count], expert_id))
+        start += count
+    routed_out = torch.cat(outputs, dim=0)
     inv_order = torch.argsort(order)
-    return x.flatten(0, -3)[order // M], indices[order], inv_order
-
-
-def _scatter_unsort(x, inv_order, shape=None):
-    x = x[inv_order]
-    if shape is not None:
-        x = x.unflatten(0, shape)
-    return x
+    return routed_out[inv_order].reshape(*token_shape, top_k, -1)
 
 
 class SwitchLinear(nn.Module):
@@ -51,15 +69,23 @@ class SwitchLinear(nn.Module):
         return self.weight.shape[0]
 
     def forward(self, x, indices, sorted_indices=False):
-        # indices selects which expert to use for each token
-        # x shape: (..., 1, input_dims) or (..., input_dims)
+        # indices selects which expert to use for each token.
+        # Sorted path: x is (num_routed, input_dims) and indices is
+        # (num_routed,), one expert per row.
+        # Otherwise x is (..., input_dims) with indices (..., top_k), or
+        # x is (..., top_k, input_dims) already expanded per expert.
+        # Returns (..., top_k, output_dims), or (num_routed, output_dims)
+        # on the sorted path.
         w = self.weight[indices]  # (..., output_dims, input_dims)
-        if x.dim() == w.dim():
-            x = torch.matmul(x.unsqueeze(-2), w.transpose(-1, -2)).squeeze(-2)
+        if sorted_indices:
+            x = torch.einsum("nod,nd->no", w, x)
+        elif x.dim() == indices.dim():
+            # One input vector per token, broadcast over the top-k experts.
+            x = torch.einsum("...kod,...d->...ko", w, x)
         else:
-            x = torch.matmul(x, w.transpose(-1, -2))
+            x = torch.einsum("...kod,...kd->...ko", w, x)
         if self.bias is not None:
-            x = x + self.bias[indices].unsqueeze(-2)
+            x = x + self.bias[indices]
         return x
 
 
@@ -91,28 +117,29 @@ class SwitchGLU(nn.Module):
         self.activation = activation
 
     def forward(self, x, indices) -> torch.Tensor:
-        x = x.unsqueeze(-2).unsqueeze(-3)
-
-        # When we have many tokens, sort them to make sure expert access is in order
-        do_sort = indices.numel() >= 64
-        idx = indices
-        inv_order = None
-        if do_sort:
-            x, idx, inv_order = _gather_sort(x, indices)
+        # x: (..., input_dims), indices: (..., top_k)
+        # returns (..., top_k, input_dims)
         if self.training:
-            idx = idx.detach()
-        x_up = self.up_proj(x, idx, sorted_indices=do_sort)
-        x_gate = self.gate_proj(x, idx, sorted_indices=do_sort)
-        x = self.down_proj(
-            self.activation(x_up, x_gate),
-            idx,
-            sorted_indices=do_sort,
-        )
+            indices = indices.detach()
 
-        if do_sort:
-            x = _scatter_unsort(x, inv_order, indices.shape)
+        def expert_fn(tokens, expert_id):
+            gate = F.linear(
+                tokens,
+                self.gate_proj.weight[expert_id],
+                None if self.gate_proj.bias is None else self.gate_proj.bias[expert_id],
+            )
+            up = F.linear(
+                tokens,
+                self.up_proj.weight[expert_id],
+                None if self.up_proj.bias is None else self.up_proj.bias[expert_id],
+            )
+            return F.linear(
+                self.activation(up, gate),
+                self.down_proj.weight[expert_id],
+                None if self.down_proj.bias is None else self.down_proj.bias[expert_id],
+            )
 
-        return x.squeeze(-2)
+        return _grouped_expert_forward(x, indices, expert_fn)
 
 
 class SwitchMLP(nn.Module):
@@ -134,20 +161,21 @@ class SwitchMLP(nn.Module):
         self.activation = activation
 
     def forward(self, x, indices) -> torch.Tensor:
-        x = x.unsqueeze(-2).unsqueeze(-3)
-
-        do_sort = indices.numel() >= 64
-        idx = indices
-        inv_order = None
-        if do_sort:
-            x, idx, inv_order = _gather_sort(x, indices)
+        # x: (..., input_dims), indices: (..., top_k)
+        # returns (..., top_k, input_dims)
         if self.training:
-            idx = idx.detach()
-        x = self.fc1(x, idx, sorted_indices=do_sort)
-        x = self.activation(x)
-        x = self.fc2(x, idx, sorted_indices=do_sort)
+            indices = indices.detach()
 
-        if do_sort:
-            x = _scatter_unsort(x, inv_order, indices.shape)
+        def expert_fn(tokens, expert_id):
+            hidden = F.linear(
+                tokens,
+                self.fc1.weight[expert_id],
+                None if self.fc1.bias is None else self.fc1.bias[expert_id],
+            )
+            return F.linear(
+                self.activation(hidden),
+                self.fc2.weight[expert_id],
+                None if self.fc2.bias is None else self.fc2.bias[expert_id],
+            )
 
-        return x.squeeze(-2)
+        return _grouped_expert_forward(x, indices, expert_fn)
