@@ -1746,6 +1746,8 @@ class APIHandler(BaseHTTPRequestHandler):
             self.handle_models_request()
         elif self.path == "/health":
             self.handle_health_check()
+        elif self.path == "/version":
+            self.handle_version_request()
         else:
             self._set_completion_headers(404)
             self.end_headers()
@@ -1759,6 +1761,16 @@ class APIHandler(BaseHTTPRequestHandler):
         self.end_headers()
 
         self.wfile.write('{"status": "ok"}'.encode())
+        self.wfile.flush()
+
+    def handle_version_request(self):
+        """
+        Handle a GET request for the /version endpoint.
+        """
+        self._set_completion_headers(200)
+        self.end_headers()
+
+        self.wfile.write(json.dumps({"version": __version__}).encode())
         self.wfile.flush()
 
     def handle_models_request(self):

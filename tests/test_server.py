@@ -20,6 +20,7 @@ import unittest
 import mlx.core as mx
 import requests
 
+from llmforge._version import __version__
 from llmforge.models.cache import KVCache
 from llmforge.server import APIHandler, LRUPromptCache, ResponseGenerator
 from llmforge.utils import load
@@ -228,6 +229,11 @@ class TestServer(unittest.TestCase):
         self.assertIn("id", model)
         self.assertEqual(model["object"], "model")
         self.assertIn("created", model)
+
+    def test_handle_version(self):
+        response = requests.get(f"http://localhost:{self.port}/version")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json(), {"version": __version__})
 
     def test_sequence_overlap(self):
         from llmforge.server import sequence_overlap
