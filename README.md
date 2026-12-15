@@ -14,7 +14,8 @@ A note on where this came from: LLMForge started as a clone of [mlx-lm](https://
 ## Key Features
 
 - **Multi-Device Support**: Run models on CPU, CUDA GPUs, Apple MPS, or TPU with automatic device detection
-- **Quantization & Offloading**: 4/8-bit weight quantization (`bits=`) and layer offloading options for larger models. These paths exist in code but are not benchmarked yet — verified runs so far are small models on CPU (see the demo below)
+- **Expert Streaming**: run a MoE model under a memory budget (`memory_budget=8.0`, float GB) with experts streamed from disk through an LRU cache; verified on Granite MoE on CPU with output identical to the resident run (see the demo below)
+- **Quantization & Offloading**: 4/8-bit weight quantization (`bits=`) and layer offloading options for larger models. These paths exist in code but are not benchmarked yet
 - **RL Self-Improvement**: Improve outputs without fine-tuning using:
   - Self-critique (model critiques its own output)
   - Best-of-N sampling (generate N candidates, pick the best)
@@ -191,6 +192,28 @@ float32, which is why resident memory is well above the 2.67 GB
 download size. Chat mode answered `Paris.` to the same question.
 Other MoE families in `llmforge/models/` share the fixed expert-routing
 code but have not had a verified end-to-end run yet.
+
+The same Granite model also runs streamed from disk under a memory
+budget, with identical greedy output. Passing `memory_budget` (a
+float, in GB) selects a separate expert-streaming load path; without
+it, loading is exactly as before:
+
+```python
+engine = InferenceEngine(
+    "ibm-granite/granite-3.1-1b-a400m-instruct",
+    device="cpu",
+    memory_budget=1.0,
+    expert_cache=0.25,
+)
+```
+
+At `memory_budget=8.0` peak RSS was 5.05 GiB at 2.60 s/token (95.6%
+expert-cache hit rate); at `memory_budget=1.0, expert_cache=0.25` it
+was 1.27 GiB at 3.99 s/token, against 5.67–5.79 GiB and ~1.4 s/token
+resident, with token ids identical to the resident run at both
+budgets. See [docs/guides/expert_streaming.md](docs/guides/expert_streaming.md)
+for what the budget covers, the current scope (Granite MoE, CPU,
+inference only), and the speed tradeoff.
 
 Larger models like `Qwen/Qwen3-0.6B` (quickstart above) use the same API
 but have not been benchmarked here yet.

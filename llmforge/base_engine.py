@@ -93,9 +93,11 @@ class BaseEngine:
         self,
         model_name: str,
         device: Optional[str] = None,
-        tensor_parallel: bool = True,
+        tensor_parallel: Optional[bool] = None,
         bits: int = 16,
         offload: bool = False,
+        memory_budget: Optional[float] = None,
+        expert_cache: Optional[float] = None,
     ):
         """
         Args:
@@ -105,14 +107,56 @@ class BaseEngine:
             bits: Quantization bits (16=full, 8=INT8, 4=INT4).
                   4-bit reduces size by 4x (400B model → ~100GB, fits in RAM+disk)
             offload: Enable layer offloading (layers move GPU↔CPU on-the-fly)
+            memory_budget: Memory budget as a float in GB (e.g. 8.0).
+                Passing it selects the separate expert-streaming load
+                path; None (the default) is the existing resident path.
+            expert_cache: Expert cache size as a float in GB; only
+                applies together with memory_budget.
         """
         self.model_name = model_name
         self.device = _validate_device(device) if device else _detect_device()
+        self.memory_budget = memory_budget
+        self.expert_cache = expert_cache
+        streaming = memory_budget is not None or expert_cache is not None
+        if streaming:
+            # Validate before any download; combos the streaming MVP
+            # does not support are errors, never silently ignored.
+            from llmforge.expert_cache import validate_budgets
+
+            validate_budgets(memory_budget, expert_cache)
+            if bits < 16:
+                raise ValueError(
+                    "memory_budget streaming does not support bits < 16 "
+                    "quantization yet; use bits=16 or load without "
+                    "memory_budget."
+                )
+            if offload:
+                raise ValueError(
+                    "memory_budget streaming does not support offload=True "
+                    "yet; the expert cache is the offloading mechanism."
+                )
+            if tensor_parallel:
+                raise ValueError(
+                    "memory_budget streaming does not support tensor "
+                    "parallelism yet; pass tensor_parallel=False."
+                )
+            if self.device != "cpu":
+                raise ValueError(
+                    "memory_budget streaming is CPU-only in this version; "
+                    f"got device={self.device!r}. Use device='cpu'."
+                )
+        if tensor_parallel is None:
+            # Historical default: on for the resident path. Streaming
+            # rejects an explicit True above and runs single-device.
+            tensor_parallel = not streaming
 
         from llmforge.utils import load
 
         self.model, self.tokenizer = load(
-            model_name, tokenizer_config={"trust_remote_code": True}
+            model_name,
+            tokenizer_config={"trust_remote_code": True},
+            memory_budget=memory_budget,
+            expert_cache=expert_cache,
         )
         self.model.eval()
 
@@ -169,6 +213,10 @@ class BaseEngine:
 
         self.model = self.model.to(self.device)
         self.model_params = sum(p.numel() for p in self.model.parameters())
+        if streaming:
+            # Expert weights live on disk, not in parameters().
+            info = self.model.streaming_info
+            self.model_params += info["total_expert_bytes"] // 4
         self._use_rust = False
         self._tensor_parallel = tensor_parallel
 
@@ -178,6 +226,16 @@ class BaseEngine:
             f"Device: {self.device} | "
             f"Bits: {bits}"
         )
+
+    def streaming_stats(self) -> dict:
+        """Expert-streaming cache/budget stats for this engine."""
+        stats = getattr(self.model, "streaming_stats", None)
+        if stats is None:
+            raise RuntimeError(
+                "streaming_stats() only applies when the model was "
+                "loaded with memory_budget (float, in GB)."
+            )
+        return stats()
 
     def _make_cache(self):
         """Create a fresh KV cache for generation."""
@@ -233,10 +291,12 @@ class BaseEngine:
     def from_pretrained(
         cls,
         model_name: str,
-        bits: int = 4,
+        bits: Optional[int] = None,
         device: Optional[str] = None,
-        offload: bool = True,
+        offload: Optional[bool] = None,
         use_accelerate: bool = False,
+        memory_budget: Optional[float] = None,
+        expert_cache: Optional[float] = None,
     ):
         """
         Load any model (including 400B-500B param models) with automatic
@@ -249,6 +309,24 @@ class BaseEngine:
             # Use Accelerate for 100B+ models needing disk offloading
             engine = BaseEngine.from_pretrained("meta-llama/Llama-3-70B", bits=4, use_accelerate=True)
         """
+        if memory_budget is not None or expert_cache is not None:
+            if use_accelerate:
+                raise ValueError(
+                    "memory_budget streaming cannot be combined with "
+                    "use_accelerate=True."
+                )
+            return cls(
+                model_name,
+                device=device,
+                bits=16 if bits is None else bits,
+                offload=False if offload is None else offload,
+                memory_budget=memory_budget,
+                expert_cache=expert_cache,
+            )
+        if bits is None:
+            bits = 4
+        if offload is None:
+            offload = True
         if use_accelerate:
             from llmforge.offload import AccelerateOffload
 

@@ -6,6 +6,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Expert streaming: passing `memory_budget` (a float, in GB, e.g.
+  `memory_budget=8.0`) to `InferenceEngine`/`BaseEngine`/`load`, or
+  `--memory-budget 8.0` to `llmforge generate`, selects a separate
+  load path that keeps MoE experts in the checkpoint on disk and
+  fetches routed experts through a byte-budgeted LRU cache. The
+  existing resident load path is unchanged and stays the default.
+  First supported family: Granite MoE on CPU, verified against the
+  resident run with identical greedy token ids at two budgets.
+  Inspired by FareedKhan-dev/kimi-k3-in-c (idea only, no code taken).
+
 ## [0.2.1] - 2026-12-15
 
 First PyPI release, published as `zandrix-llmforge` because the plain

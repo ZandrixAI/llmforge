@@ -10,9 +10,11 @@ class BaseEngine:
         self,
         model_name: str,
         device: Optional[str] = None,
-        tensor_parallel: bool = True,
+        tensor_parallel: Optional[bool] = None,
         bits: int = 16,
         offload: bool = False,
+        memory_budget: Optional[float] = None,
+        expert_cache: Optional[float] = None,
     )
 ```
 
@@ -25,6 +27,8 @@ class BaseEngine:
 | `tensor_parallel` | bool | True | Auto-shard across devices |
 | `bits` | int | 16 | Quantization bits: 16 (full), 8 (INT8), 4 (INT4) |
 | `offload` | bool | False | Enable layer offloading |
+| `memory_budget` | float | None | Memory budget in GB (e.g. `8.0`); passing it selects the expert-streaming load path (see the expert streaming guide) |
+| `expert_cache` | float | None | Expert cache size in GB; only with `memory_budget` |
 
 ## Methods
 
@@ -35,14 +39,25 @@ class BaseEngine:
 def from_pretrained(
     cls,
     model_name: str,
-    bits: int = 4,
+    bits: Optional[int] = None,
     device: Optional[str] = None,
-    offload: bool = True,
+    offload: Optional[bool] = None,
     use_accelerate: bool = False,
+    memory_budget: Optional[float] = None,
+    expert_cache: Optional[float] = None,
 ) -> "BaseEngine"
 ```
 
 Load any model with automatic quantization and offloading.
+
+### streaming_stats()
+
+```python
+def streaming_stats(self) -> dict
+```
+
+Expert-streaming cache and budget stats. Only applies when the model
+was loaded with `memory_budget`.
 
 ### _forward()
 

@@ -402,6 +402,8 @@ def load(
     lazy: bool = False,
     return_config: bool = False,
     revision: Optional[str] = None,
+    memory_budget: Optional[float] = None,
+    expert_cache: Optional[float] = None,
 ) -> Union[
     Tuple[nn.Module, TokenizerWrapper],
     Tuple[nn.Module, TokenizerWrapper, Dict[str, Any]],
@@ -422,6 +424,12 @@ def load(
             when needed. Default: ``False``
         return_config (bool: If ``True`` return the model config as the last item..
         revision (str, optional): A revision id which can be a branch name, a tag, or a commit hash.
+        memory_budget (float, optional): Memory budget in GB, e.g. ``8.0``.
+            Passing it selects the separate expert-streaming load path
+            (see ``llmforge.streaming_loader``); ``None`` (the default)
+            is the existing resident path, unchanged.
+        expert_cache (float, optional): Expert cache size in GB; only
+            applies together with ``memory_budget``.
     Returns:
         Union[Tuple[nn.Module, TokenizerWrapper], Tuple[nn.Module, TokenizerWrapper, Dict[str, Any]]]:
             A tuple containing the loaded model, tokenizer and, if requested, the model config.
@@ -430,6 +438,20 @@ def load(
         FileNotFoundError: If config file or safetensors are not found.
         ValueError: If model class or args class are not found.
     """
+    if memory_budget is not None or expert_cache is not None:
+        from .streaming_loader import load_streaming
+
+        return load_streaming(
+            path_or_hf_repo,
+            memory_budget=memory_budget,
+            expert_cache=expert_cache,
+            tokenizer_config=tokenizer_config,
+            model_config=model_config,
+            adapter_path=adapter_path,
+            return_config=return_config,
+            revision=revision,
+        )
+
     model_path = _download(path_or_hf_repo, revision=revision)
 
     model, config = load_model(model_path, lazy, model_config=model_config)
