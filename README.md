@@ -36,6 +36,19 @@ Note the name: the plain `llmforge` name on PyPI belongs to an
 unrelated package, so `pip install llmforge` does not install this
 project.
 
+On a CPU-only Linux machine, install the CPU build of PyTorch first,
+otherwise pip pulls several GB of CUDA libraries you cannot use:
+
+```sh
+pip install torch --index-url https://download.pytorch.org/whl/cpu
+pip install zandrix-llmforge
+```
+
+Keep those as two separate commands — `--index-url` replaces PyPI for
+that command, so zandrix-llmforge itself has to come from the second
+one. On macOS and Windows the plain install is already CPU/MPS-sized,
+so no extra step is needed there.
+
 Or install from source if you want the latest code:
 
 ```sh
