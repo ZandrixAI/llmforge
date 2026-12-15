@@ -14,7 +14,7 @@ import mlx.nn as nn
 from .utils import tree_flatten, tree_unflatten
 from tqdm import tqdm
 
-from llmforge.models.switch_layers import QuantizedSwitchLinear, SwitchLinear
+from llmforge.models.switch_layers import SwitchLinear
 from llmforge.quant.utils import load_data
 from llmforge.utils import (
     compute_bits_per_weight,

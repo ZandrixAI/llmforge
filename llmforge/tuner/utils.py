@@ -7,7 +7,7 @@ from typing import Dict, List, Tuple, Any, Union
 import torch
 import torch.nn as nn
 
-from ..models.switch_layers import QuantizedSwitchLinear, SwitchLinear
+from ..models.switch_layers import SwitchLinear
 from ..utils import get_total_parameters
 from .dora import DoRAEmbedding, DoRALinear
 from .lora import LoRAEmbedding, LoRALinear, LoRASwitchLinear
@@ -125,7 +125,7 @@ def linear_to_lora_layers(
 
         if isinstance(layer, nn.Linear):
             LoRALayer = DoRALinear if use_dora else LoRALinear
-        elif isinstance(layer, (SwitchLinear, QuantizedSwitchLinear)):
+        elif isinstance(layer, SwitchLinear):
             if use_dora:
                 raise ValueError(f"{type(layer).__name__} doesn't support DoRA yet.")
             LoRALayer = LoRASwitchLinear
@@ -150,7 +150,6 @@ def linear_to_lora_layers(
             types = (
                 nn.Linear,
                 SwitchLinear,
-                QuantizedSwitchLinear,
                 nn.Embedding,
             )
             if hasattr(m, "to_lora") or isinstance(m, types):

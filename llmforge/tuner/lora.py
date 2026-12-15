@@ -5,7 +5,7 @@ import math
 import torch
 import torch.nn as nn
 
-from ..models.switch_layers import QuantizedSwitchLinear, SwitchLinear
+from ..models.switch_layers import SwitchLinear
 
 
 class LoRALinear(nn.Module):
