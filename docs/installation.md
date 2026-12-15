@@ -38,6 +38,19 @@ This guide covers installing LLMForge on various platforms and configurations.
 pip install zandrix-llmforge
 ```
 
+On a CPU-only Linux machine, install the CPU build of PyTorch first,
+otherwise pip pulls several GB of CUDA libraries you cannot use:
+
+```bash
+pip install torch --index-url https://download.pytorch.org/whl/cpu
+pip install zandrix-llmforge
+```
+
+Keep those as two separate commands — `--index-url` replaces PyPI for
+that command, so zandrix-llmforge itself has to come from the second
+one. On macOS and Windows the plain install is already CPU/MPS-sized,
+so no extra step is needed there.
+
 ### 2. From Source
 
 ```bash
@@ -49,7 +62,8 @@ pip install -e .
 ### 3. With a specific PyTorch build
 
 `pip install zandrix-llmforge` pulls in torch from PyPI, which is the
-right default on most machines, including Apple Silicon (MPS). Only
+right default on most machines, including Apple Silicon (MPS) — the
+exception is CPU-only Linux, covered above. Only
 reinstall torch yourself if you need a specific CUDA version, and pick
 the index that matches your driver from
 [pytorch.org](https://pytorch.org/get-started/locally/):
