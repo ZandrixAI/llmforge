@@ -73,9 +73,13 @@ class TestTokenizers(unittest.TestCase):
                 self.assertTrue(isinstance(tokenizer.detokenizer, expected_detokenizer))
                 self.check_tokenizer(tokenizer)
 
-        # Try one with a naive detokenizer
+        # Try one with a naive detokenizer. TokenizerWrapper.detokenizer
+        # builds a fresh detokenizer from _detokenizer_class on each
+        # access, so that is what has to be swapped here; setting
+        # _detokenizer would silently keep testing the BPE detokenizer.
         tokenizer = load_tokenizer("mlx-community/Llama-3.2-1B-Instruct-4bit")
-        tokenizer._detokenizer = NaiveStreamingDetokenizer(tokenizer)
+        tokenizer._detokenizer_class = NaiveStreamingDetokenizer
+        self.assertTrue(isinstance(tokenizer.detokenizer, NaiveStreamingDetokenizer))
         self.check_tokenizer(tokenizer)
 
     def test_special_tokens(self):

@@ -117,9 +117,16 @@ class TestDatasets(unittest.TestCase):
         self.assertTrue(len(valid[0]) > 0)
         self.assertTrue(isinstance(train, datasets.ChatDataset))
 
+    @unittest.skipUnless(
+        _ilu.find_spec("datasets") is not None,
+        "requires the datasets package (zandrix-llmforge[test] / [train])",
+    )
     def test_hf(self):
         hf_args = {
-            "path": "billsum",
+            # Bare "billsum" is no longer a valid repo id for current
+            # huggingface_hub/datasets; this is the same dataset under
+            # its canonical namespace/name id.
+            "path": "FiscalNote/billsum",
             "prompt_feature": "text",
             "completion_feature": "summary",
             "train_split": "train[:2%]",

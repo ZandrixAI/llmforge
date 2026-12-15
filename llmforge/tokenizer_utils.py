@@ -163,7 +163,13 @@ class BPEStreamingDetokenizer(StreamingDetokenizer):
     _space_matches = (".", "?", "!", ",", "n't", "'m", "'s", "'ve", "'re")
 
     def __init__(self, tokenizer):
-        self.clean_spaces = tokenizer.clean_up_tokenization_spaces
+        # Never strip spaces before punctuation here. That cleanup is a
+        # WordPiece post-processing step; current transformers ignores
+        # clean_up_tokenization_spaces for BPE tokenizers because it is
+        # destructive (it turns "a ,b" into "a,b" and corrupts JSON
+        # spacing), so tokenizer.decode() preserves those spaces and the
+        # streamed text has to match decode().
+        self.clean_spaces = False
 
         # Extract the tokens in a list from id to text
         self.tokenmap = [None] * len(tokenizer.vocab)
