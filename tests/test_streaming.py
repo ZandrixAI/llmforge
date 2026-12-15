@@ -1,0 +1,315 @@
+"""Tests for the expert-streaming load path (memory_budget).
+
+No downloads: synthetic safetensors checkpoints in temp dirs, a tiny
+synthetic Granite MoE checkpoint streamed vs resident, and dispatch
+checks with mocks. The real Granite run lives in
+tests/test_streaming_granite.py (script-style, run directly).
+"""
+
+import importlib.util
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from llmforge.expert_cache import ExpertCache, validate_budgets, validate_gb
+
+HAS_TORCH = importlib.util.find_spec("torch") is not None
+
+
+class TestValidateGb(unittest.TestCase):
+    def test_float_and_int_gb(self):
+        self.assertEqual(validate_gb("memory_budget", 8.0), 8 * 1024**3)
+        self.assertEqual(validate_gb("memory_budget", 8), 8 * 1024**3)
+        self.assertEqual(validate_gb("memory_budget", 0.5), 512 * 1024**2)
+
+    def test_string_rejected_with_float_example(self):
+        with self.assertRaises(TypeError) as ctx:
+            validate_gb("memory_budget", "8GB")
+        self.assertIn("memory_budget=8.0", str(ctx.exception))
+
+    def test_bool_and_bad_values_rejected(self):
+        with self.assertRaises(TypeError):
+            validate_gb("memory_budget", True)
+        for bad in (0, -1.0, float("nan"), float("inf")):
+            with self.assertRaises(ValueError):
+                validate_gb("memory_budget", bad)
+
+    def test_pair_rules(self):
+        budget, cache = validate_budgets(8.0, 2.0)
+        self.assertEqual((budget, cache), (8 * 1024**3, 2 * 1024**3))
+        with self.assertRaises(ValueError):
+            validate_budgets(2.0, 8.0)  # cache exceeds budget
+        with self.assertRaises(ValueError):
+            validate_budgets(None, 2.0)  # cache without budget
+
+
+class TestExpertCache(unittest.TestCase):
+    def test_lru_eviction_by_bytes(self):
+        cache = ExpertCache(max_bytes=100)
+        loads = []
+
+        def loader_for(name, size):
+            def load():
+                loads.append(name)
+                return name, size, size
+
+            return load
+
+        self.assertEqual(cache.get("a", loader_for("a", 60)), "a")
+        self.assertEqual(cache.get("b", loader_for("b", 60)), "b")  # evicts a
+        self.assertEqual(cache.get("b", loader_for("b", 60)), "b")  # hit
+        self.assertEqual(cache.get("a", loader_for("a", 60)), "a")  # miss again
+        stats = cache.stats()
+        self.assertEqual(stats["hits"] + stats["misses"], stats["fetches"])
+        self.assertEqual((stats["hits"], stats["misses"]), (1, 3))
+        self.assertEqual(stats["evictions"], 2)
+        self.assertLessEqual(stats["current_bytes"], 100)
+        self.assertEqual(loads, ["a", "b", "a"])
+
+    def test_oversized_entry_returned_uncached(self):
+        cache = ExpertCache(max_bytes=10)
+        value = cache.get("big", lambda: ("big", 50, 50))
+        self.assertEqual(value, "big")
+        self.assertEqual(cache.stats()["entries"], 0)
+        self.assertEqual(cache.stats()["current_bytes"], 0)
+
+
+@unittest.skipUnless(HAS_TORCH, "requires torch")
+class TestWeightStore(unittest.TestCase):
+    def test_get_and_slice(self):
+        import torch
+        from safetensors.torch import save_file
+
+        from llmforge.weight_store import WeightStore
+
+        with tempfile.TemporaryDirectory() as tmp:
+            stacked = torch.arange(24, dtype=torch.float32).reshape(4, 3, 2)
+            save_file(
+                {"stacked": stacked, "plain": torch.ones(5)},
+                str(Path(tmp) / "model.safetensors"),
+            )
+            with WeightStore(tmp) as store:
+                self.assertIn("stacked", store)
+                self.assertEqual(store.shape("stacked"), (4, 3, 2))
+                self.assertTrue(torch.equal(store.get("stacked"), stacked))
+                self.assertTrue(torch.equal(store.get_slice("stacked", 2), stacked[2]))
+                self.assertEqual(store.stored_bytes("stacked"), 24 * 4)
+                with self.assertRaises(IndexError):
+                    store.get_slice("stacked", 4)
+
+
+@unittest.skipUnless(HAS_TORCH, "requires torch")
+class TestStreamingSwitchGLU(unittest.TestCase):
+    def test_matches_resident_at_tiny_and_huge_cache(self):
+        import torch
+
+        from llmforge.expert_cache import ExpertCache
+        from llmforge.models.streaming_switch import StreamingSwitchGLU
+        from llmforge.models.switch_layers import SwitchGLU
+
+        torch.manual_seed(0)
+        resident = SwitchGLU(16, 32, 4, bias=False).eval()
+        x = torch.randn(2, 9, 16)
+        indices = torch.randint(0, 4, (2, 9, 2))
+        with torch.no_grad():
+            expected = resident(x, indices)
+        for max_bytes in (1, 10**9):  # nothing fits vs everything fits
+            cache = ExpertCache(max_bytes=max_bytes)
+
+            def provider(expert_id, cache=cache):
+                def load():
+                    weights = (
+                        resident.gate_proj.weight[expert_id],
+                        resident.up_proj.weight[expert_id],
+                        resident.down_proj.weight[expert_id],
+                    )
+                    size = sum(w.numel() * w.element_size() for w in weights)
+                    return weights, size, size
+
+                return cache.get(expert_id, load)
+
+            streamed = StreamingSwitchGLU(16, 32, 4, provider).eval()
+            with torch.no_grad():
+                y = streamed(x, indices)
+            self.assertTrue(torch.equal(y, expected), f"max_bytes={max_bytes}")
+            stats = cache.stats()
+            self.assertEqual(stats["hits"] + stats["misses"], stats["fetches"])
+
+    def test_training_raises(self):
+        import torch
+
+        from llmforge.models.streaming_switch import StreamingSwitchGLU
+
+        module = StreamingSwitchGLU(8, 8, 2, lambda e: None)
+        module.train()
+        with self.assertRaises(RuntimeError):
+            module(torch.randn(1, 2, 8), torch.zeros(1, 2, 1, dtype=torch.long))
+
+
+def _tiny_granite_checkpoint(tmp):
+    """Write a tiny synthetic Granite MoE checkpoint; return (args, reference)."""
+    import torch
+    from safetensors.torch import save_file
+
+    from llmforge.models.granitemoe import Model, ModelArgs
+
+    torch.manual_seed(0)
+    args = ModelArgs(
+        model_type="granitemoe",
+        hidden_size=32,
+        num_hidden_layers=2,
+        intermediate_size=16,
+        num_attention_heads=4,
+        rms_norm_eps=1e-6,
+        vocab_size=97,
+        logits_scaling=6.0,
+        attention_multiplier=0.015625,
+        embedding_multiplier=12.0,
+        residual_multiplier=0.22,
+        max_position_embeddings=512,
+        num_key_value_heads=2,
+        attention_bias=False,
+        rope_theta=1500000.0,
+        num_local_experts=4,
+        num_experts_per_tok=2,
+        tie_word_embeddings=True,
+    )
+    reference = Model(args).eval()
+    weights = {k: v.clone() for k, v in reference.state_dict().items()}
+    for layer in range(args.num_hidden_layers):
+        prefix = f"model.layers.{layer}.block_sparse_moe"
+        gate = weights.pop(f"{prefix}.switch_mlp.gate_proj.weight")
+        up = weights.pop(f"{prefix}.switch_mlp.up_proj.weight")
+        weights[f"{prefix}.input_linear.weight"] = torch.cat([gate, up], dim=1)
+        weights[f"{prefix}.output_linear.weight"] = weights.pop(
+            f"{prefix}.switch_mlp.down_proj.weight"
+        )
+    config = {
+        "model_type": "granitemoe",
+        "hidden_size": 32,
+        "num_hidden_layers": 2,
+        "intermediate_size": 16,
+        "num_attention_heads": 4,
+        "rms_norm_eps": 1e-6,
+        "vocab_size": 97,
+        "logits_scaling": 6.0,
+        "attention_multiplier": 0.015625,
+        "embedding_multiplier": 12.0,
+        "residual_multiplier": 0.22,
+        "max_position_embeddings": 512,
+        "num_key_value_heads": 2,
+        "attention_bias": False,
+        "rope_theta": 1500000.0,
+        "num_local_experts": 4,
+        "num_experts_per_tok": 2,
+        "tie_word_embeddings": True,
+    }
+    Path(tmp, "config.json").write_text(json.dumps(config))
+    save_file(weights, str(Path(tmp) / "model.safetensors"))
+    return args, reference
+
+
+@unittest.skipUnless(HAS_TORCH, "requires torch")
+class TestStreamingLoaderSynthetic(unittest.TestCase):
+    def test_streamed_matches_resident_two_budgets(self):
+        import torch
+
+        from llmforge.streaming_loader import load_streaming_model
+
+        with tempfile.TemporaryDirectory() as tmp:
+            _, reference = _tiny_granite_checkpoint(tmp)
+            inputs = torch.randint(0, 97, (1, 7))
+            with torch.no_grad():
+                expected = reference(inputs)
+            # Tiny budget: cache holds a single expert, forcing evictions.
+            # Trunk is a few KB here; reserve dominates the minimum.
+            for budget, cache_gb in ((8.0, None), (0.26, 0.00001)):
+                model, _ = load_streaming_model(
+                    tmp, memory_budget=budget, expert_cache=cache_gb
+                )
+                with torch.no_grad():
+                    y = model(inputs)
+                self.assertTrue(torch.equal(y, expected), f"budget={budget}")
+                stats = model.streaming_stats()
+                self.assertEqual(stats["hits"] + stats["misses"], stats["fetches"])
+                if cache_gb is not None:
+                    self.assertGreater(stats["evictions"], 0)
+
+    def test_budget_too_small_errors(self):
+        from llmforge.streaming_loader import load_streaming_model
+
+        with tempfile.TemporaryDirectory() as tmp:
+            _tiny_granite_checkpoint(tmp)
+            with self.assertRaises(ValueError):
+                load_streaming_model(tmp, memory_budget=0.01)
+
+    def test_dense_model_errors_no_fallback(self):
+        from safetensors.torch import save_file
+        import torch
+
+        from llmforge.streaming_loader import load_streaming_model
+
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "config.json").write_text(
+                json.dumps({"model_type": "llama", "hidden_size": 8})
+            )
+            save_file({"w": torch.ones(2)}, str(Path(tmp) / "model.safetensors"))
+            with self.assertRaises(ValueError) as ctx:
+                load_streaming_model(tmp, memory_budget=8.0)
+            self.assertIn("granitemoe", str(ctx.exception))
+
+
+@unittest.skipUnless(HAS_TORCH, "requires torch")
+class TestDispatch(unittest.TestCase):
+    def test_default_uses_existing_load_model(self):
+        from llmforge import utils
+
+        with (
+            mock.patch.object(utils, "_download", return_value=Path("/tmp/x")),
+            mock.patch.object(
+                utils, "load_model", return_value=("model", {"eos_token_id": 1})
+            ) as load_model,
+            mock.patch.object(utils, "load_tokenizer", return_value="tok"),
+        ):
+            model, tok = utils.load("some/model")
+        self.assertEqual((model, tok), ("model", "tok"))
+        load_model.assert_called_once()
+
+    def test_memory_budget_dispatches_to_streaming(self):
+        from llmforge import streaming_loader, utils
+
+        with mock.patch.object(
+            streaming_loader, "load_streaming", return_value=("m", "t")
+        ) as load_streaming:
+            result = utils.load("some/model", memory_budget=8.0)
+        self.assertEqual(result, ("m", "t"))
+        self.assertEqual(load_streaming.call_args.kwargs["memory_budget"], 8.0)
+
+    def test_string_budget_rejected_before_download(self):
+        from llmforge import utils
+
+        with mock.patch.object(utils, "_download") as download:
+            with self.assertRaises(TypeError):
+                utils.load("some/model", memory_budget="8GB")
+        download.assert_not_called()
+
+    def test_engine_combo_errors_before_download(self):
+        from llmforge.base_engine import BaseEngine
+
+        for kwargs in (
+            {"bits": 4},
+            {"offload": True},
+            {"tensor_parallel": True},
+            {"device": "cuda"},
+        ):
+            with self.assertRaises((ValueError, RuntimeError), msg=str(kwargs)):
+                BaseEngine(
+                    "some/model", memory_budget=8.0, device=kwargs.pop("device", "cpu"),
+                    **kwargs,
+                )
+
+
+if __name__ == "__main__":
+    unittest.main()

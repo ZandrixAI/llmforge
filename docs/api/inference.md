@@ -10,9 +10,11 @@ class InferenceEngine(BaseEngine):
         self,
         model_name: str,
         device: Optional[str] = None,
-        tensor_parallel: bool = True,
+        tensor_parallel: Optional[bool] = None,
         bits: int = 16,
         offload: bool = False,
+        memory_budget: Optional[float] = None,
+        expert_cache: Optional[float] = None,
     )
 ```
 

@@ -14,8 +14,12 @@ from llmforge.base_engine import BaseEngine
 class InferenceEngine(BaseEngine):
     """Inference engine with generation and chat support."""
 
-    def __init__(self, model_name, device=None, tensor_parallel=True, bits=16, offload=False):
-        super().__init__(model_name, device, tensor_parallel, bits, offload)
+    def __init__(self, model_name, device=None, tensor_parallel=None, bits=16,
+                 offload=False, memory_budget=None, expert_cache=None):
+        super().__init__(
+            model_name, device, tensor_parallel, bits, offload,
+            memory_budget=memory_budget, expert_cache=expert_cache,
+        )
         self.eos_token_ids = self._get_eos_ids()
 
     def _sample_token(self, logits, temperature=1.0):

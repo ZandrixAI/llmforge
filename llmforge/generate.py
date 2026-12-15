@@ -88,6 +88,22 @@ def setup_arg_parser():
         default=None,
     )
     parser.add_argument(
+        "--memory-budget",
+        type=float,
+        default=None,
+        help=(
+            "Memory budget in GB as a float (e.g. 8.0). Passing it "
+            "selects the expert-streaming load path; omit it for the "
+            "existing resident path."
+        ),
+    )
+    parser.add_argument(
+        "--expert-cache",
+        type=float,
+        default=None,
+        help="Expert cache size in GB as a float; only with --memory-budget.",
+    )
+    parser.add_argument(
         "--trust-remote-code",
         action="store_true",
         help="Enable trusting remote code for tokenizer",
@@ -605,7 +621,7 @@ def speculative_generate_step(
             return _process_and_sample(None, logits.squeeze(0))
 
     def _prefill(model, cache, y):
-        while y.size > prefill_step_size:
+        while y.numel() > prefill_step_size:
             model(y[:prefill_step_size][None], cache=cache)
             quantize_cache_fn(cache)
             y = y[prefill_step_size:]
@@ -638,7 +654,7 @@ def speculative_generate_step(
             num_draft = min(max_tokens - ntoks, num_draft_tokens)
             draft_tokens = _draft_generate(draft_y, num_draft)
             if prev_tokens is not None:
-                prev_tokens = prev_tokens[: prev_tokens.size - y.size - num_draft + 1]
+                prev_tokens = prev_tokens[: prev_tokens.numel() - y.numel() - num_draft + 1]
             y = torch.cat([y, draft_tokens])
             tokens, logprobs = _step(model, model_cache, y, num_draft + 1)
             draft_tokens = draft_tokens.tolist()
@@ -740,7 +756,7 @@ def stream_generate(
         for n, (token, logprobs, from_draft) in enumerate(token_generator):
             if n == 0:
                 prompt_time = time.perf_counter() - tic
-                prompt_tps = prompt.size / prompt_time
+                prompt_tps = prompt.numel() / prompt_time
                 tic = time.perf_counter()
             if token in tokenizer.eos_token_ids:
                 break
@@ -754,7 +770,7 @@ def stream_generate(
                 token=token,
                 logprobs=logprobs,
                 from_draft=from_draft,
-                prompt_tokens=prompt.size,
+                prompt_tokens=prompt.numel(),
                 prompt_tps=prompt_tps,
                 generation_tokens=n + 1,
                 generation_tps=(n + 1) / (time.perf_counter() - tic),
@@ -773,7 +789,7 @@ def stream_generate(
             token=token,
             logprobs=logprobs,
             from_draft=from_draft,
-            prompt_tokens=prompt.size,
+            prompt_tokens=prompt.numel(),
             prompt_tps=prompt_tps,
             generation_tokens=n + 1,
             generation_tps=(n + 1) / (time.perf_counter() - tic),
@@ -1484,11 +1500,17 @@ def main():
             )
     model_path = model_path or DEFAULT_MODEL
 
+    if args.memory_budget is not None and args.draft_model is not None:
+        raise ValueError(
+            "--memory-budget streaming does not support --draft-model yet."
+        )
     model, tokenizer = load(
         model_path,
         adapter_path=args.adapter_path,
         tokenizer_config=tokenizer_config,
         model_config={"quantize_activations": args.quantize_activations},
+        memory_budget=args.memory_budget,
+        expert_cache=args.expert_cache,
     )
     for eos_token in args.extra_eos_token:
         tokenizer.add_eos_token(eos_token)

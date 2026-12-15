@@ -48,6 +48,7 @@ nav:
       - guides/rl_engine.md
       - guides/chat.md
       - guides/memory.md
+      - guides/expert_streaming.md
   - API Reference:
       - api/base_engine.md
       - api/inference.md
