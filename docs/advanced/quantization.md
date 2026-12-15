@@ -1,81 +1,60 @@
 # Quantization Guide
 
-Reduce model size and memory usage with quantization.
+Quantization reduces weight memory by storing weights at lower
+precision. In LLMForge today that means the `bits=` option on the
+engines, which quantizes linear layers after loading.
 
-## Quantization Levels
+Honest status: this path exists in code but has not been benchmarked
+by us yet, and quality impact depends on the model. Verified runs so
+far are small models at full precision on CPU. Treat the numbers below
+as rough weight-size arithmetic, not measured results.
 
-| Bits | Size Reduction | Quality Loss | Use Case |
-|------|---------------|--------------|----------|
-| 16 | 0% | None | Original precision |
-| 8 | 50% | Minimal | Desktop inference |
-| 4 | 75% | Low | Mobile/embedded |
-| 2 | 87.5% | High | Extreme compression |
-
-## Basic Usage
+## Basic usage
 
 ```python
 from llmforge import InferenceEngine
 
-# 4-bit quantization (default for large models)
-engine = InferenceEngine(
-    "meta-llama/Llama-3.2-1B-Instruct",
-    bits=4
-)
+# 4-bit weights
+engine = InferenceEngine("Qwen/Qwen3-0.6B", bits=4)
 
-# 8-bit quantization
-engine = InferenceEngine(
-    "meta-llama/Llama-3.2-1B-Instruct",
-    bits=8
-)
+# 8-bit weights
+engine = InferenceEngine("Qwen/Qwen3-0.6B", bits=8)
+
+# Full precision (default)
+engine = InferenceEngine("Qwen/Qwen3-0.6B", bits=16)
 ```
 
-## Manual Quantization
+`RLEngine` and `BaseEngine.from_pretrained()` accept the same `bits=`
+argument (`from_pretrained` defaults to `bits=4` and `offload=True`).
+
+## Quantizing a model you already loaded
 
 ```python
 from llmforge.quant_module import quantize_model
 
-# Quantize an existing model
 model = quantize_model(model, bits=4)
 ```
 
-## Quantization Methods
+This replaces `nn.Linear` layers with quantized versions in place and
+returns the model.
 
-### INT8 (Dynamic)
+## Rough weight sizes
 
-```python
-from llmforge.quant.dynamic_quant import apply_dynamic_quant
-
-model = apply_dynamic_quant(model)
-```
-
-### INT4 (GPTQ)
-
-```python
-from llmforge.quant.gptq import apply_gptq
-
-model = apply_gptq(model, tokenizer, dataset)
-```
-
-### INT4 (AWQ)
-
-```python
-from llmforge.quant.awq import apply_awq
-
-model = apply_awq(model, tokenizer, dataset)
-```
-
-## Model Sizing Example
+Weights only — activations, KV cache, and runtime overhead come on top.
 
 | Model | Params | FP16 | INT8 | INT4 |
-|-------|--------|------|-----|------|
-| Llama-3.2-1B | 1B | 2GB | 1GB | 0.5GB |
-| Llama-3.2-3B | 3B | 6GB | 3GB | 1.5GB |
-| Llama-3.2-8B | 8B | 16GB | 8GB | 4GB |
-| Llama-3.1-70B | 70B | 140GB | 70GB | 35GB |
+|-------|--------|------|------|------|
+| Llama-3.2-1B | 1B | ~2 GB | ~1 GB | ~0.5 GB |
+| Llama-3.2-3B | 3B | ~6 GB | ~3 GB | ~1.5 GB |
+| Llama-3.2-8B | 8B | ~16 GB | ~8 GB | ~4 GB |
+| Llama-3.1-70B | 70B | ~140 GB | ~70 GB | ~35 GB |
 
-## Trade-offs
+## Legacy MLX quantization tools
 
-- **INT8**: Great for batch processing, minimal quality loss
-- **INT4**: Best for deployment, slight quality loss
-- **AWQ**: Better than GPTQ for instruction tuning
-- **GPTQ**: Better for base models
+The `llmforge awq`, `llmforge dwq`, `llmforge dynamic_quant`, and
+`llmforge gptq` commands are inherited from mlx-lm and have **not**
+been ported to the PyTorch backend. They need Apple Silicon and the
+`mlx` package; anywhere else they exit with a message saying so. There
+are no `apply_awq` / `apply_gptq` / `apply_dynamic_quant` Python APIs
+in this package today — porting or retiring these tools is on the
+roadmap.

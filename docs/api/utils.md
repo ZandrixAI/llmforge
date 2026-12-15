@@ -8,9 +8,13 @@ Utility functions for model loading and generation.
 from llmforge.utils import load
 
 model, tokenizer = load(
-    model_name: str,
-    adapter_path: Optional[str] = None,
+    path_or_hf_repo: str,
     tokenizer_config: Optional[dict] = None,
+    model_config: Optional[dict] = None,
+    adapter_path: Optional[str] = None,
+    lazy: bool = False,
+    return_config: bool = False,
+    revision: Optional[str] = None,
 )
 ```
 
@@ -20,7 +24,7 @@ Load a model and tokenizer.
 
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
-| `model_name` | str | required | HuggingFace model name or local path |
+| `path_or_hf_repo` | str | required | HuggingFace model name or local path |
 | `adapter_path` | str | None | LoRA adapter path |
 | `tokenizer_config` | dict | None | Tokenizer configuration |
 
@@ -50,8 +54,10 @@ Stream generated text token by token.
 from llmforge.sample_utils import make_sampler
 
 sampler = make_sampler(
-    temperature: float = 0.0,
-    top_p: float = 1.0,
+    temp: float = 0.0,
+    top_p: float = 0.0,
+    min_p: float = 0.0,
+    min_tokens_to_keep: int = 1,
     top_k: int = 0,
     xtc_probability: float = 0.0,
     xtc_threshold: float = 0.0,
@@ -86,12 +92,9 @@ quantized_model = quantize_model(
 
 Quantize a model to reduce memory usage.
 
-## auto_tensor_parallel()
+## Tensor parallelism
 
-```python
-from llmforge.tensor_parallel import auto_tensor_parallel
-
-sharded_model = auto_tensor_parallel(model)
-```
-
-Automatically shard model across devices.
+There is no public `auto_tensor_parallel()` helper today.
+`BaseEngine` accepts `tensor_parallel=True` (the default) and tries to
+shard internally, falling back silently if that fails. Treat
+multi-device sharding as experimental and unbenchmarked.

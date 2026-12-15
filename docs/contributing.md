@@ -4,109 +4,54 @@ title: Contributing
 
 # Contributing to LLMForge
 
-We welcome contributions! This guide will help you get started.
+Thanks for helping out. The short version is in `CONTRIBUTING.md` at
+the repo root; this page covers the development setup.
 
 ## Code of Conduct
 
-By participating in this project, you agree to abide by our [Code of Conduct](code-of-conduct.md).
+By participating in this project, you agree to abide by our
+[Code of Conduct](code-of-conduct.md).
 
-## Ways to Contribute
-
-- 🐛 **Bug Reports** - Report issues on GitHub
-- 💡 **Feature Requests** - Suggest new features
-- 📝 **Documentation** - Improve docs, examples, tutorials
-- 💻 **Code** - Submit Pull Requests
-- 🎯 **Testing** - Help test new features
-- 🌐 **Translations** - Help translate documentation
-
-## Development Setup
+## Development setup
 
 ```bash
-# Clone the repository
 git clone https://github.com/ZandrixAI/llmforge.git
 cd llmforge
 
-# Install in development mode
-pip install -e .
+# Editable install with the dev extras (pytest, ruff, mypy, ...)
+pip install -e ".[dev]"
 
-# Install dev dependencies
-pip install -r requirements-dev.txt
-
-# Run tests
-pytest tests/
+# Sanity check your environment
+llmforge doctor
 ```
 
-## Coding Standards
+There is no `requirements-dev.txt` — dependencies and extras live in
+`pyproject.toml`.
 
-- Follow **PEP 8** style guide
-- Use **type hints** where possible
-- Write **docstrings** for all public functions
-- Add **tests** for new features
-- Keep changes **focused and atomic**
+## Running tests
 
-## Pull Request Process
-
-1. **Fork** the repository
-2. Create a **feature branch** (`git checkout -b feature/amazing-feature`)
-3. Make your **changes** with tests
-4. Ensure all tests **pass** (`pytest`)
-5. Update **documentation** if needed
-6. **Commit** with clear messages
-7. **Push** to your fork
-8. Open a **Pull Request**
-
-## Pull Request Checklist
-
-- [ ] Tests pass locally
-- [ ] Code follows style guidelines
-- [ ] Documentation updated (if applicable)
-- [ ] Commit messages are clear
-- [ ] PR description explains the change
-
-## Commit Message Format
-
-```
-type(scope): description
-
-[optional body]
-
-[optional footer]
-```
-
-Types: `feat`, `fix`, `docs`, `style`, `refactor`, `test`, `chore`
-
-Example:
-```
-feat(inference): add streaming support for generate()
-
-Added stream parameter to generate() method for real-time token streaming.
-```
-
-## Testing
+The lightweight suite runs without torch or model downloads; tests
+that need mlx, torch, or a downloaded model skip themselves with a
+reason when those are unavailable.
 
 ```bash
-# Run all tests
-pytest
-
-# Run specific test file
-pytest tests/test_generate.py
-
-# Run with coverage
-pytest --cov=llmforge
+python -m unittest discover -s tests
 ```
 
-## Documentation
+## Pull requests
 
-- Use clear, concise language
-- Include code examples
-- Keep docs consistent with existing style
+1. Fork the repository and branch off `main`.
+2. Keep the change focused, and add tests for new behavior.
+3. Make sure `python -m unittest discover -s tests` passes.
+4. Update the docs if you changed behavior, flags, or APIs — and check
+   examples against the real signatures, not older docs.
+5. Write the PR title and description plainly: what changed and why.
 
-## Getting Help
+Good first issues are labeled
+[`good first issue`](https://github.com/ZandrixAI/llmforge/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22)
+on GitHub.
 
-- **GitHub Issues** - For bugs and feature requests
-- **GitHub Discussions** - For questions
-- **Discord** - Join our community
+## Getting help
 
----
-
-*Thank you for contributing to LLMForge!*
+- **GitHub Issues** - bugs and feature requests. Include the output of
+  `llmforge doctor --json` for environment problems.
