@@ -97,7 +97,7 @@ def main(argv=None):
                 f"llmforge: '{subcommand}' requires the '{missing}' "
                 "package, which is not installed.\n"
                 "Install the runtime dependencies with "
-                "`pip install llmforge`, or run `llmforge doctor` "
+                "`pip install zandrix-llmforge`, or run `llmforge doctor` "
                 "to see what is missing.",
                 file=sys.stderr,
             )

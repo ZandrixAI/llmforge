@@ -576,7 +576,7 @@ def upload_to_hub(path: str, upload_repo: str):
         ## Use with pytorch
 
         ```bash
-        pip install llmforge
+        pip install zandrix-llmforge
         ```
 
         ```python

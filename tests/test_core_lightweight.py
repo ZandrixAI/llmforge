@@ -56,6 +56,25 @@ class TestGracefulMissingDeps(unittest.TestCase):
         self.assertNotIn("Traceback", err.getvalue())
 
 
+class TestInstallHints(unittest.TestCase):
+    def test_error_messages_name_the_pypi_package(self):
+        # The distribution on PyPI is zandrix-llmforge; plain
+        # `pip install llmforge` is someone else's package. Guard the
+        # user-facing hints in code against regressing to the wrong name.
+        root = Path(__file__).resolve().parent.parent / "llmforge"
+        for name in ("cli.py", "rl.py", "doctor.py", "utils.py"):
+            source = (root / name).read_text()
+            self.assertNotIn("pip install llmforge", source, name)
+            self.assertIn("pip install zandrix-llmforge", source, name)
+
+    def test_doctor_not_ready_hint(self):
+        report = doctor.collect_report()
+        report["ready_for_inference"] = False
+        self.assertIn(
+            "pip install zandrix-llmforge", doctor.format_report(report)
+        )
+
+
 class TestQualityScorer(unittest.TestCase):
     def setUp(self):
         self.scorer = QualityScorer()

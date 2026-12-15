@@ -86,7 +86,7 @@ def format_report(report):
     else:
         lines.append(
             "ready for inference: no — install the runtime deps with "
-            "`pip install llmforge` (torch + transformers are required "
+            "`pip install zandrix-llmforge` (torch + transformers are required "
             "to run models; the CLI itself works without them)"
         )
     return "\n".join(lines)
