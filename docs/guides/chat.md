@@ -26,8 +26,10 @@ llmforge chat --model meta-llama/Llama-3.2-1B-Instruct \
 ## Programmatic Chat
 
 ```python
-from llmforge.chat import stream_generate
-from llmforge import load, make_sampler, make_prompt_cache
+from llmforge import load
+from llmforge.generate import stream_generate
+from llmforge.models.cache import make_prompt_cache
+from llmforge.sample_utils import make_sampler
 
 # Load model and tokenizer
 model, tokenizer = load("meta-llama/Llama-3.2-1B-Instruct")
@@ -46,7 +48,7 @@ prompt = tokenizer.apply_chat_template(
 
 # Create sampler
 sampler = make_sampler(
-    temperature=0.7,
+    temp=0.7,
     top_p=0.9
 )
 
@@ -69,7 +71,7 @@ for response in stream_generate(
 
 | Parameter | CLI Flag | Type | Default | Description |
 |-----------|---------|------|---------|-------------|
-| model | `--model` | str | Llama-3.2-3B-Instruct-4bit | Model path or HF repo |
+| model | `--model` | str | mlx-community/Llama-3.2-3B-Instruct-4bit (inherited default — pass your own) | Model path or HF repo |
 | temperature | `--temp` | float | 0.0 | Sampling temperature |
 | top_p | `--top-p` | float | 1.0 | Nucleus sampling threshold |
 | max_tokens | `-m` | int | 256 | Max tokens to generate |

@@ -4,7 +4,7 @@ title: Acknowledgements
 
 # Acknowledgements
 
-LLMForge builds upon the work of many open-source projects and contributors. We thank everyone who has helped make this project possible.
+LLMForge started as a clone of [mlx-lm](https://github.com/ml-explore/mlx-lm) by the MLX community and the Apple MLX team. The code that used the `mlx` package was changed to use PyTorch instead. A lot of the structure and model code traces back to mlx-lm, so credit where it's due. See `ACKNOWLEDGMENTS.md` and `NOTICE.md` in the repo root for the full credit and the upstream MIT notice.
 
 ## Open Source Projects
 
@@ -14,10 +14,6 @@ LLMForge leverages and is inspired by:
 - **Hugging Face Transformers** - Model architecture definitions and tokenizers
 - **MLX** - Apple ML framework
 - **MLX-LM Community** - For the foundational inference code and model implementations
-- **vLLM** - High-performance LLM inference
-- **Text Generation Inference (TGI)** - Hugging Face's inference server
-- **bitsandbytes** - Quantization utilities
-- **AWQ/GPTQ** - Advanced quantization methods
 
 ## Model Architectures
 
@@ -52,7 +48,7 @@ LLMForge is developed by **ZandrixAI** with support from:
 LLMForge supports multiple backends:
 
 - **NVIDIA CUDA** - via PyTorch
-- **Apple Metal (MPS/MLX)** - Apple Silicon optimization
+- **Apple MPS** - Apple Silicon support via PyTorch
 - **Google TPU** - via PyTorch/XLA
 - **CPU** - via PyTorch
 

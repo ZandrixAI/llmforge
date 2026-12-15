@@ -67,13 +67,15 @@ for prompt in prompts:
 ## Streaming Generation
 
 ```python
+from llmforge import load
 from llmforge.generate import stream_generate
-from llmforge import load, make_sampler, make_prompt_cache
+from llmforge.models.cache import make_prompt_cache
+from llmforge.sample_utils import make_sampler
 
 model, tokenizer = load("meta-llama/Llama-3.2-1B-Instruct")
 prompt = tokenizer.encode("Tell me a story", add_special_tokens=True)
 
-sampler = make_sampler(temperature=0.8)
+sampler = make_sampler(temp=0.8)
 cache = make_prompt_cache(model)
 
 for output in stream_generate(
@@ -94,8 +96,11 @@ from llmforge.sample_utils import make_sampler
 engine = InferenceEngine("meta-llama/Llama-3.2-1B-Instruct")
 
 sampler = make_sampler(
-    temperature=0.9,
+    temp=0.9,
     top_p=0.95,
     top_k=50,
 )
+# `sampler` is a callable over logits; pass it to stream_generate()
+# (see the streaming example above). InferenceEngine.generate() itself
+# only takes prompt, max_tokens, and temperature.
 ```

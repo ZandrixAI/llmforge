@@ -1,106 +1,64 @@
 # Fine-tuning Guide
 
-Fine-tune models using LoRA or full parameter training.
+Fine-tuning is done from the CLI with the `lora` subcommand, inherited
+from mlx-lm and reworked for PyTorch. There is no `LoRATrainer`-style
+Python API today — if you saw one in older docs, it never existed in
+this codebase.
 
-## LoRA (Recommended)
+Honest status: the training code is present, but we have not yet run
+and verified an end-to-end fine-tune on the PyTorch backend. Expect
+rough edges and please report what breaks.
 
-### Training Loop
+## Install the training extras
 
-```python
-from llmforge.tuner import LoRA Trainer
-
-trainer = LoRATrainer(
-    model=model,
-    tokenizer=tokenizer,
-    lora_r=8,
-    lora_alpha=16,
-    lora_dropout=0.05,
-    target_modules=["q_proj", "v_proj"],
-)
-
-trainer.train(train_dataset, epochs=3)
-trainer.save_adapter("adapter/")
+```bash
+pip install "zandrix-llmforge[train]"
 ```
 
-### Training Config
+## Train
 
-| Parameter | Default | Description |
-|-----------|---------|-------------|
-| `lora_r` | 8 | LoRA rank |
-| `lora_alpha` | 16 | LoRA scaling |
-| `lora_dropout` | 0.05 | Dropout probability |
-| `target_modules` | ["q_proj", "v_proj"] | Modules to apply LoRA |
-| `epochs` | 3 | Training epochs |
-| `batch_size` | 1 | Batch size |
-| `learning_rate` | 3e-4 | Learning rate |
+```bash
+llmforge lora --help   # full option list
 
-### Merge Adapter
-
-```python
-from llmforge.tuner import merge_adapter
-
-model_with_adapter = merge_adapter(model, "adapter/")
+llmforge lora \
+  --model Qwen/Qwen3-0.6B \
+  --train \
+  --data path/to/data \
+  --fine-tune-type lora \
+  --iters 1000 \
+  --batch-size 4 \
+  --learning-rate 1e-5
 ```
 
-## Full Fine-tuning
+`--fine-tune-type` accepts `lora`, `dora`, and `full`. `--data` is a
+directory with `train.jsonl` / `valid.jsonl` / `test.jsonl` files, or
+a Hugging Face dataset name. Other options include `--num-layers`
+(default 16, `-1` for all), `--optimizer` (`adam`, `adamw`, `muon`,
+`sgd`, `adafactor`), `--mask-prompt`, `--steps-per-report`, and
+`--steps-per-eval`. A YAML config file is also supported; see
+`llmforge lora --help` and `CONFIG_DEFAULTS` in `llmforge/lora.py` for
+the keys and defaults.
 
-```python
-from llmforge.tuner import load_for_training
+## Use a trained adapter
 
-model = load_for_training(model_name)
-optimizer = torch.optim.AdamW(model.parameters(), lr=3e-5)
+Pass the adapter directory when loading a model:
 
-for epoch in range(epochs):
-    for batch in dataloader:
-        outputs = model(**batch)
-        loss = outputs.loss
-        loss.backward()
-        optimizer.step()
-        optimizer.zero_grad()
+```bash
+llmforge generate --model Qwen/Qwen3-0.6B \
+  --adapter-path path/to/adapter \
+  --prompt "Hello"
+
+llmforge chat --model Qwen/Qwen3-0.6B --adapter-path path/to/adapter
+llmforge server --model Qwen/Qwen3-0.6B --adapter-path path/to/adapter
 ```
 
-## DORA (DoRA)
+## Merge an adapter into the base model
 
-Better than standard LoRA for multimodal models:
-
-```python
-from llmforge.tuner import DoRATrainer
-
-trainer = DoRATrainer(
-    model=model,
-    tokenizer=tokenizer,
-    dora_r=16,
-)
+```bash
+llmforge fuse --help
 ```
 
-## Datasets
-
-### CSV Dataset
-
-```python
-from llmforge.tuner import CSVDataset
-
-dataset = CSVDataset(
-    "data.csv",
-    text_column="prompt",
-    label_column="completion",
-)
-```
-
-### JSONL Dataset
-
-```python
-from llmforge.tuner import JSONLDataset
-
-dataset = JSONLDataset("data.jsonl")
-```
-
-### HuggingFace Dataset
-
-```python
-from llmforge.tuner import HFDataset
-from datasets import load_dataset
-
-hf_ds = load_dataset("openai/webgpt_completions", split="train")
-dataset = HFDataset(hf_ds, "question", "best_answer")
-```
+`llmforge fuse` merges adapter weights into a model and can save or
+upload the result. See `llmforge/LORA.md` in the repo for the longer
+inherited LoRA notes — some of those still describe the mlx-lm era, so
+trust `--help` output over that file where they disagree.

@@ -8,7 +8,12 @@ Get up and running with LLMForge in 5 minutes.
 
 ```bash
 pip install zandrix-llmforge
+llmforge doctor
 ```
+
+(The plain `llmforge` name on PyPI is a different package — always
+install `zandrix-llmforge`. `llmforge doctor` checks your environment
+and detected devices; add `--json` for a machine-readable report.)
 
 ### Step 2: Run Inference
 
@@ -71,20 +76,30 @@ print(f"Memory hits: {stats['memory_hits']}")
 llmforge chat --model Qwen/Qwen3-0.6B
 ```
 
-Options:
-- `--temp 0.8` - Sampling temperature
-- `--max-tokens 512` - Maximum tokens
+Options (see `llmforge chat --help` for the full list):
+- `--temp 0.8` - Sampling temperature (default 0.0)
+- `--max-tokens 512` / `-m 512` - Maximum tokens (default 256)
 - `--system-prompt "You are helpful"` - System prompt
+- `--top-p`, `--seed`, `--adapter-path` - sampling / LoRA adapter
 
-### Generate from File
+In the REPL, `q` quits, `r` resets the conversation, `h` shows help.
+Always pass `--model`: the built-in default is an mlx-community 4-bit
+repo inherited from mlx-lm, not a model we recommend here.
+
+### Generate from the command line
 
 ```bash
-llmforge generate --model Qwen/Qwen3-0.6B --prompt-file prompts.txt
+llmforge generate --model Qwen/Qwen3-0.6B --prompt "Write a haiku"
+# or read the prompt from stdin:
+echo "Write a haiku" | llmforge generate --model Qwen/Qwen3-0.6B --prompt -
 ```
 
 ---
 
 ## Common Models
+
+Rough weight sizes only (params x bytes per weight) — actual memory
+use is higher, and large models are not benchmarked with LLMForge yet.
 
 | Model | Size | Memory (FP16) | Memory (INT4) |
 |-------|------|---------------|---------------|

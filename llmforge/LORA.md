@@ -29,7 +29,7 @@ LoRA (QLoRA).[^qlora] LoRA fine-tuning works with the following model families:
 First, make sure you have the training dependencies installed:
 
 ```shell
-pip install "llmforge[train]"
+pip install "zandrix-llmforge[train]"
 ```
 
 The main command is `llmforge.lora`. To see a full list of command-line options run:

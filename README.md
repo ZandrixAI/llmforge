@@ -14,8 +14,7 @@ A note on where this came from: LLMForge started as a clone of [mlx-lm](https://
 ## Key Features
 
 - **Multi-Device Support**: Run models on CPU, CUDA GPUs, Apple MPS, or TPU with automatic device detection
-- **Massive Model Support**: Handle 400B+ parameter models with 4-bit quantization and intelligent offloading
-- **Tensor Parallelism**: Auto-shard large models across multiple devices
+- **Quantization & Offloading**: 4/8-bit weight quantization (`bits=`) and layer offloading options for larger models. These paths exist in code but are not benchmarked yet — verified runs so far are small models on CPU (see the demo below)
 - **RL Self-Improvement**: Improve outputs without fine-tuning using:
   - Self-critique (model critiques its own output)
   - Best-of-N sampling (generate N candidates, pick the best)
@@ -125,6 +124,10 @@ llmforge chat --model Qwen/Qwen3-0.6B
 # Check the CLI is installed correctly (no model download needed)
 llmforge --help
 llmforge --version
+llmforge doctor
+
+# HTTP server (OpenAI-style endpoints, default 127.0.0.1:8080)
+llmforge server --model Qwen/Qwen3-0.6B
 ```
 
 ## Verified demo
@@ -281,8 +284,8 @@ You may not use the name "LLMForge" or "ZandrixAI" as part of your own product n
       `dynamic_quant`, `gptq`) — they currently require Apple Silicon + `mlx`
 - [ ] Torch-based unit tests with tiny/mock models running in CI
 - [x] Verified end-to-end demo with a small model (recorded in this README)
-- [ ] OpenAI-compatible server polish (`/health` exists today)
-- [ ] v0.2.0 release (in preparation — see CHANGELOG.md)
+- [ ] OpenAI-compatible server polish (`/health`, `/version`, `/v1/models`, `/v1/chat/completions`, `/v1/completions` exist today; see `docs/advanced/server.md`)
+- [x] v0.2.1 published on PyPI as `zandrix-llmforge` (2026-12-15)
 
 ## Contributing
 

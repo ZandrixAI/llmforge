@@ -8,31 +8,14 @@ possible.
 1. Fork and submit pull requests to the repo. 
 2. If you've added code that should be tested, add tests.
 3. Every PR should have passing tests and at least one review. 
-4. For code formatting install `pre-commit` using something like `pip install pre-commit` and run `pre-commit install`.
-   This should install hooks for running `black` and `clang-format` to ensure
-   consistent style for C++ and python code.
-  
-   You can also run the formatters manually as follows on individual files:
-  
-     ```bash
-     clang-format -i file.cpp
-     ```
-  
-     ```bash
-     black file.py
-     ```
+4. There is no pre-commit setup in this repo today. Lint config
+   (ruff) lives in `pyproject.toml`; if you have the dev extras
+   installed (`pip install -e ".[dev]"`) you can run `ruff check .`.
+   The test suite is the gate that matters:
 
-     or,
-
-     ```bash
-     # single file
-     pre-commit run --files file1.py 
-
-     # specific files
-     pre-commit run --files file1.py file2.py
-     ```
-  
-   or run `pre-commit run --all-files` to check all files in the repo.
+   ```bash
+   python -m unittest discover -s tests
+   ```
 
 ## Issues
 
@@ -86,12 +69,12 @@ tests](https://github.com/ZandrixAI/llmforge/blob/main/tests/test_models.py).
 You can run the tests with:
 
 ```shell
-python -m unittest discover tests/
+python -m unittest discover -s tests
 ```
 
 ## Contributors
 
-Your contributions will be automatically acknowledged! Once your Pull Request is merged, your name will appear on the [Contributors](../community/contributors.md) page in our documentation.
+Your contributions will be automatically acknowledged! Once your Pull Request is merged, your name will appear on the contributors page (`docs/includes/contributors.md`) in our documentation.
 
 To be listed:
 1. Fork the repository

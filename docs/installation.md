@@ -6,7 +6,7 @@ This guide covers installing LLMForge on various platforms and configurations.
 
 - **Python**: 3.10 or later
 - **PyTorch**: 2.0 or later
-- **Optional**: CUDA Toolkit (for GPU support), MLX (for Apple Silicon)
+- **Optional**: a CUDA-capable GPU with a matching PyTorch build, or torch-xla for TPU. Apple Silicon uses PyTorch's MPS backend — no MLX install needed for the PyTorch paths (only the legacy MLX quantization tools need `mlx`, on Apple Silicon).
 
 !!! tip "Quick Installation"
     Most users just run:
@@ -24,9 +24,9 @@ This guide covers installing LLMForge on various platforms and configurations.
 | Device | Support | Notes |
 |--------|---------|-------|
 | CPU | ✅ Full | Works out of the box |
-| NVIDIA GPU | ✅ Full | Requires CUDA Toolkit |
+| NVIDIA GPU | ✅ | Needs a CUDA build of PyTorch |
 | Apple Silicon (M-series) | ✅ Full | Requires PyTorch with MPS support |
-| Google TPU | ⚠️ Beta | Requires torch-xla |
+| Google TPU | ⚠️ Unverified | Code path exists via torch-xla; not yet tested by us |
 
 ---
 
@@ -46,27 +46,41 @@ cd llmforge
 pip install -e .
 ```
 
-### 3. With GPU Support
+### 3. With a specific PyTorch build
+
+`pip install zandrix-llmforge` pulls in torch from PyPI, which is the
+right default on most machines, including Apple Silicon (MPS). Only
+reinstall torch yourself if you need a specific CUDA version, and pick
+the index that matches your driver from
+[pytorch.org](https://pytorch.org/get-started/locally/):
 
 ```bash
-# NVIDIA CUDA
 pip install zandrix-llmforge
+# example only — use the CUDA version that matches your system
 pip install torch --index-url https://download.pytorch.org/whl/cu121
-
-# Apple Silicon
-pip install zandrix-llmforge
-pip install torch --index-url https://download.pytorch.org/whl/cpu
 ```
 
 ### 4. With optional extras
 
+The extras defined in `pyproject.toml` are `train`, `evaluate`,
+`test`, and `dev`:
+
 ```bash
-pip install "zandrix-llmforge[train]"
+pip install "zandrix-llmforge[train]"   # datasets, tqdm, accelerate
+pip install "zandrix-llmforge[dev]"     # test/train tools plus ruff, mypy
 ```
 
 ---
 
 ## Verify Installation
+
+```bash
+llmforge --version
+llmforge doctor          # versions, installed deps, detected devices
+llmforge doctor --json   # same report as JSON, handy for bug reports
+```
+
+Or from Python:
 
 ```python
 import llmforge
@@ -86,11 +100,16 @@ print(f"Available devices: {list(devices.keys())}")
 
 | Package | Install | Purpose |
 |---------|---------|---------|
-| accelerate | `pip install accelerate` | Large model loading |
-| bitsandbytes | `pip install bitsandbytes` | INT8/INT4 quantization |
-| peft | `pip install peft` | LoRA fine-tuning |
-| transformers | `pip install transformers` | Additional model support |
-| sentencepiece | `pip install sentencepiece` | Tokenizer support |
+Core dependencies (torch, transformers, sentencepiece, safetensors,
+numpy, and a few others) install automatically with the package. The
+optional ones are:
+
+| Package | Install | Purpose |
+|---------|---------|---------|
+| accelerate | `pip install "zandrix-llmforge[train]"` | Training / large-model loading helpers |
+| datasets | `pip install "zandrix-llmforge[train]"` | Fine-tuning data |
+| lm-eval | `pip install "zandrix-llmforge[evaluate]"` | Evaluation |
+| torch-xla | see the PyTorch/XLA docs | TPU support |
 
 ---
 

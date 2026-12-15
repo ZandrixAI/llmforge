@@ -4,7 +4,9 @@ title: Home
 
 # LLMForge
 
-*Powerful LLM Inference with RL Self-Improvement - Built on PyTorch*
+*LLM inference with an RL self-improvement layer, built on PyTorch*
+
+LLMForge started as a clone of [mlx-lm](https://github.com/ml-explore/mlx-lm) by the MLX community and the Apple MLX team. The code that used the `mlx` package was changed to use PyTorch instead, so it runs on CPU, CUDA, and MPS (TPU via torch-xla). Credit for the foundation goes to the mlx-lm community — see the acknowledgements page.
 
 ---
 
@@ -17,8 +19,8 @@ LLMForge is a comprehensive framework for large language model inference and rei
 -   **Multi-Device Support**
     Run models on CPU, NVIDIA CUDA GPUs, Apple MPS, or Google TPU with automatic device detection and optimization.
 
--   **Massive Model Support**  
-    Handle 400B+ parameter models with 4-bit quantization, intelligent offloading, and tensor parallelism.
+-   **Quantization & Offloading**  
+    4/8-bit quantization and layer-offloading options for larger models. Not benchmarked yet; verified runs are small models on CPU.
 
 -   **RL Self-Improvement**
     Improve outputs without fine-tuning using self-critique, best-of-N sampling, and iterative refinement strategies.
@@ -39,7 +41,10 @@ LLMForge is a comprehensive framework for large language model inference and rei
 
 ```bash
 pip install zandrix-llmforge
+llmforge doctor
 ```
+
+Note the name: the plain `llmforge` name on PyPI belongs to an unrelated package, so `pip install llmforge` does not install this project. The import name and CLI stay `llmforge`.
 
 Or install from source:
 
@@ -108,7 +113,7 @@ print(f"Generations: {stats['generations']}, Memory hits: {stats['memory_hits']}
 | Multi-device (CPU/GPU/MPS/TPU) | Yes | Limited | Limited |
 | RL Self-Improvement | Yes | No | No |
 | SQLite Memory | Yes | No | No |
-| 400B+ Model Support | Yes | Yes | Yes |
+| Quantization options | Yes (unbenchmarked) | Yes | Yes |
 | Hugging Face Models | Yes | Yes | Yes |
 | PyTorch Native | Yes | No | No |
 
@@ -164,4 +169,4 @@ graph TD
 
 ## License
 
-LLMForge is MIT licensed.
+LLMForge is licensed under the LLMForge Commercial License (see the License page). Portions derived from mlx-lm remain under its MIT license.

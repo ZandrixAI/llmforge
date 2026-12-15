@@ -6,22 +6,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [0.2.1] - Unreleased
+## [0.2.1] - 2026-12-15
 
-PyPI release prep. The distribution is renamed to `zandrix-llmforge`
-because the plain `llmforge` name on PyPI belongs to an unrelated
-package. The import package and CLI are still called `llmforge`, so
-existing code doesn't change. Nothing is published yet; this release
-just makes the package ready to upload once the PyPI account and token
-are set up (see `docs/RELEASE_CHECKLIST.md`). Launch post drafts are
-in `docs/LAUNCH_DRAFTS.md` for review, not posted anywhere.
+First PyPI release, published as `zandrix-llmforge` because the plain
+`llmforge` name on PyPI belongs to an unrelated package. The import
+package and CLI are still called `llmforge`, so existing code doesn't
+change. Install with `pip install zandrix-llmforge`. A clean install
+from PyPI was verified (`llmforge --version` reports 0.2.1 and
+`llmforge doctor` runs). Launch post drafts are in
+`docs/LAUNCH_DRAFTS.md` for review, not posted anywhere.
 
 Also made the project origin explicit: LLMForge started as a clone of
 mlx-lm (MLX community / Apple MLX team) and was built from it. README
 and ACKNOWLEDGMENTS now say so plainly, and `NOTICE.md` carries the
 upstream MIT copyright and permission notice for the derived portions.
 
-## [0.2.0] - Unreleased
+## [0.2.0] - 2026-12-15
 
 First release prepared after a full audit of the inherited codebase.
 Changes landed across three stacked pull requests (#1, #2, #3).
