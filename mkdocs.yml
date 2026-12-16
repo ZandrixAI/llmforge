@@ -49,6 +49,7 @@ nav:
       - guides/chat.md
       - guides/memory.md
       - guides/expert_streaming.md
+      - guides/benchmarks.md
   - API Reference:
       - api/base_engine.md
       - api/inference.md

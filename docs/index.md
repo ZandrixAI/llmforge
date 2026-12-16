@@ -20,7 +20,7 @@ LLMForge is a comprehensive framework for large language model inference and rei
     Run models on CPU, NVIDIA CUDA GPUs, Apple MPS, or Google TPU with automatic device detection and optimization.
 
 -   **Quantization & Offloading**  
-    4/8-bit quantization and layer-offloading options for larger models. Not benchmarked yet; verified runs are small models on CPU.
+    4/8-bit quantization and layer-offloading options for larger models. Streaming accuracy/speed are benchmarked on CPU (see guides/benchmarks.md); CUDA/MPS/TPU streaming is implemented but not yet verified on hardware.
 
 -   **RL Self-Improvement**
     Improve outputs without fine-tuning using self-critique, best-of-N sampling, and iterative refinement strategies.
