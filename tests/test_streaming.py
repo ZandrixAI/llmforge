@@ -1,9 +1,10 @@
-"""Tests for the expert-streaming load path (memory_budget).
+"""Tests for the streaming load path (memory_budget).
 
-No downloads: synthetic safetensors checkpoints in temp dirs, a tiny
-synthetic Granite and OLMoE MoE checkpoints streamed vs resident, and
-dispatch checks with mocks. The real-model runs live in
-tests/test_streaming_granite.py and tests/test_streaming_olmoe.py
+No downloads: synthetic safetensors checkpoints in temp dirs, tiny
+synthetic Granite/OLMoE MoE and dense Qwen2/Qwen3 checkpoints
+streamed vs resident, and dispatch checks with mocks. The real-model
+runs live in tests/test_streaming_granite.py,
+tests/test_streaming_olmoe.py and tests/test_streaming_qwen.py
 (script-style, run directly).
 """
 
@@ -68,6 +69,16 @@ class TestExpertCache(unittest.TestCase):
         self.assertEqual(stats["evictions"], 2)
         self.assertLessEqual(stats["current_bytes"], 100)
         self.assertEqual(loads, ["a", "b", "a"])
+
+    def test_prefetch_counts_as_miss_on_first_demand(self):
+        cache = ExpertCache(max_bytes=100)
+        load = lambda: ("a", 60, 60)
+        cache.get("a", load, count=False)  # prefetch load
+        self.assertEqual(cache.get("a", load), "a")  # first demand: miss
+        self.assertEqual(cache.get("a", load), "a")  # still resident: hit
+        stats = cache.stats()
+        self.assertEqual((stats["hits"], stats["misses"]), (1, 1))
+        self.assertEqual(stats["bytes_read"], 60)
 
     def test_oversized_entry_returned_uncached(self):
         cache = ExpertCache(max_bytes=10)
@@ -246,7 +257,7 @@ class TestStreamingLoaderSynthetic(unittest.TestCase):
             with self.assertRaises(ValueError):
                 load_streaming_model(tmp, memory_budget=0.01)
 
-    def test_dense_model_errors_no_fallback(self):
+    def test_unsupported_model_errors_no_fallback(self):
         from safetensors.torch import save_file
         import torch
 
@@ -261,6 +272,7 @@ class TestStreamingLoaderSynthetic(unittest.TestCase):
                 load_streaming_model(tmp, memory_budget=8.0)
             self.assertIn("granitemoe", str(ctx.exception))
             self.assertIn("olmoe", str(ctx.exception))
+            self.assertIn("qwen3", str(ctx.exception))
 
 
 def _tiny_olmoe_checkpoint(tmp, drop_expert=False, mlp_bias=False):
@@ -395,6 +407,175 @@ class TestStreamingOlmoeSynthetic(unittest.TestCase):
             "num_experts": 4, "num_experts_per_tok": 2,
         })
         self.assertEqual(args.rms_norm_eps, 1e-5)
+
+
+
+def _tiny_qwen_checkpoint(tmp, model_type="qwen3", tie=True, drop=None,
+                          extra=False):
+    """Write a tiny synthetic dense Qwen checkpoint; return reference."""
+    import torch
+    from safetensors.torch import save_file
+
+    torch.manual_seed(0)
+    if model_type == "qwen3":
+        from llmforge.models.qwen3 import Model, ModelArgs
+
+        args = ModelArgs(
+            model_type="qwen3", hidden_size=64, num_hidden_layers=4,
+            intermediate_size=128, num_attention_heads=4, rms_norm_eps=1e-6,
+            vocab_size=211, num_key_value_heads=2,
+            max_position_embeddings=512, rope_theta=1000000.0, head_dim=16,
+            tie_word_embeddings=tie,
+        )
+        config = {
+            "model_type": "qwen3", "hidden_size": 64, "num_hidden_layers": 4,
+            "intermediate_size": 128, "num_attention_heads": 4,
+            "rms_norm_eps": 1e-6, "vocab_size": 211, "num_key_value_heads": 2,
+            "max_position_embeddings": 512, "rope_theta": 1000000.0,
+            "head_dim": 16, "tie_word_embeddings": tie,
+        }
+    else:
+        from llmforge.models.qwen2 import Model, ModelArgs
+
+        args = ModelArgs(
+            model_type="qwen2", hidden_size=64, num_hidden_layers=4,
+            intermediate_size=128, num_attention_heads=4, rms_norm_eps=1e-6,
+            vocab_size=211, num_key_value_heads=2,
+            max_position_embeddings=512, rope_theta=1000000.0,
+            tie_word_embeddings=tie,
+        )
+        config = {
+            "model_type": "qwen2", "hidden_size": 64, "num_hidden_layers": 4,
+            "intermediate_size": 128, "num_attention_heads": 4,
+            "rms_norm_eps": 1e-6, "vocab_size": 211, "num_key_value_heads": 2,
+            "max_position_embeddings": 512, "rope_theta": 1000000.0,
+            "tie_word_embeddings": tie,
+        }
+    reference = Model(args).eval()
+    weights = {k: v.clone() for k, v in reference.state_dict().items()}
+    if model_type == "qwen2":
+        # Real qwen2 checkpoints carry rotary inv_freq buffers that the
+        # resident sanitize() drops; streaming must account for them.
+        for layer in range(args.num_hidden_layers):
+            weights[f"model.layers.{layer}.self_attn.rotary_emb.inv_freq"] = (
+                torch.ones(8)
+            )
+    if tie:
+        # Real tied checkpoints may still carry a duplicate lm_head.
+        weights["lm_head.weight"] = weights["model.embed_tokens.weight"].clone()
+    if drop:
+        weights.pop(drop)
+    if extra:
+        weights["model.layers.0.mlp.experts.0.gate_proj.weight"] = torch.ones(2, 2)
+    Path(tmp, "config.json").write_text(json.dumps(config))
+    save_file(weights, str(Path(tmp) / "model.safetensors"))
+    return reference
+
+
+@unittest.skipUnless(HAS_TORCH, "requires torch")
+class TestStreamingDenseQwenSynthetic(unittest.TestCase):
+    def _check_matches(self, model_type, tie):
+        import torch
+
+        from llmforge.streaming_loader import load_streaming_model
+
+        with tempfile.TemporaryDirectory() as tmp:
+            reference = _tiny_qwen_checkpoint(tmp, model_type, tie=tie)
+            inputs = torch.randint(0, 211, (1, 9))
+            with torch.no_grad():
+                expected = reference(inputs)
+            # Large budget (every layer cached, prefetch on) and a
+            # one-layer cache (every layer re-read, evictions forced).
+            for budget, cache_gb in ((8.0, None), (0.26, 0.0002)):
+                model, _ = load_streaming_model(
+                    tmp, memory_budget=budget, expert_cache=cache_gb
+                )
+                model = model.to("cpu")  # trunk only; must not raise
+                with torch.no_grad():
+                    y = model(inputs)
+                    y2 = model(inputs)
+                self.assertTrue(torch.equal(y, expected), f"budget={budget}")
+                self.assertTrue(torch.equal(y2, expected), f"budget={budget}")
+                stats = model.streaming_stats()
+                self.assertEqual(stats["mode"], "dense-layer")
+                self.assertEqual(stats["model_type"], model_type)
+                self.assertEqual(stats["num_layers"], 4)
+                self.assertEqual(stats["hits"] + stats["misses"],
+                                 stats["fetches"])
+                self.assertLessEqual(stats["current_bytes"],
+                                     stats["max_bytes"])
+                if cache_gb is not None:
+                    self.assertGreater(stats["evictions"], 0)
+                    self.assertFalse(stats["prefetch"])
+                else:
+                    self.assertTrue(stats["prefetch"])
+                # Streamed layers are not resident parameters.
+                names = {n for n, _ in model.named_parameters()}
+                self.assertFalse(any(".layers." in n for n in names))
+
+    def test_qwen3_tied_matches_resident(self):
+        self._check_matches("qwen3", tie=True)
+
+    def test_qwen3_untied_matches_resident(self):
+        self._check_matches("qwen3", tie=False)
+
+    def test_qwen2_matches_resident(self):
+        self._check_matches("qwen2", tie=True)
+
+    def test_greedy_ids_match_resident_with_kv_cache(self):
+        import torch
+
+        from llmforge.generate import generate_step
+        from llmforge.models.cache import make_prompt_cache
+        from llmforge.streaming_loader import load_streaming_model
+
+        with tempfile.TemporaryDirectory() as tmp:
+            reference = _tiny_qwen_checkpoint(tmp, "qwen3")
+            prompt = torch.tensor([3, 17, 42])
+            with torch.no_grad():
+                expected = [t for t, _ in generate_step(
+                    prompt, reference, max_tokens=12,
+                    prompt_cache=make_prompt_cache(reference),
+                )]
+            model, _ = load_streaming_model(
+                tmp, memory_budget=0.26, expert_cache=0.0002
+            )
+            with torch.no_grad():
+                got = [t for t, _ in generate_step(
+                    prompt, model, max_tokens=12,
+                    prompt_cache=make_prompt_cache(model),
+                )]
+            self.assertEqual(got, expected)
+
+    def test_budget_too_small_errors(self):
+        from llmforge.streaming_loader import load_streaming_model
+
+        with tempfile.TemporaryDirectory() as tmp:
+            _tiny_qwen_checkpoint(tmp, "qwen3")
+            with self.assertRaises(ValueError) as ctx:
+                load_streaming_model(tmp, memory_budget=0.01)
+            self.assertIn("too small", str(ctx.exception))
+            self.assertIn("at least", str(ctx.exception))
+
+    def test_missing_layer_tensor_errors(self):
+        from llmforge.streaming_loader import load_streaming_model
+
+        with tempfile.TemporaryDirectory() as tmp:
+            _tiny_qwen_checkpoint(
+                tmp, "qwen3", drop="model.layers.1.mlp.gate_proj.weight"
+            )
+            with self.assertRaises(ValueError) as ctx:
+                load_streaming_model(tmp, memory_budget=8.0)
+            self.assertIn("gate_proj", str(ctx.exception))
+
+    def test_unexpected_tensor_errors(self):
+        from llmforge.streaming_loader import load_streaming_model
+
+        with tempfile.TemporaryDirectory() as tmp:
+            _tiny_qwen_checkpoint(tmp, "qwen3", extra=True)
+            with self.assertRaises(ValueError) as ctx:
+                load_streaming_model(tmp, memory_budget=8.0)
+            self.assertIn("not accounted", str(ctx.exception))
 
 
 @unittest.skipUnless(HAS_TORCH, "requires torch")

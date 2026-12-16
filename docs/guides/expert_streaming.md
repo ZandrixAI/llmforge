@@ -1,11 +1,17 @@
-# Expert Streaming (memory budget)
+# Streaming (memory budget): MoE experts and dense Qwen layers
 
 Mixture-of-experts models keep most of their parameters in experts that
 a given token never routes to. Expert streaming keeps those experts in
 the checkpoint on disk and fetches only the routed ones, through a
 byte-budgeted LRU cache, so the model runs under a memory budget you
-choose. The same greedy output comes out at every budget — memory is a
-dial for speed, not a floor for correctness.
+choose. Dense Qwen models (`qwen2`/`qwen3`) stream whole transformer
+layers the same way: embeddings, the final norm and an untied
+`lm_head` stay resident, layers are fetched through the cache. The
+same greedy output comes out at every budget — memory is a dial for
+speed, not a floor for correctness. The dense tradeoff is harsher
+than the MoE one, though: every layer is used by every token, so once
+the cache can no longer hold all layers, each token re-reads the
+evicted ones from disk.
 
 This is a second, separate load path. The existing resident path is
 unchanged and stays the default; streaming happens only when you pass
@@ -32,9 +38,19 @@ print(engine.streaming_stats())
 `memory_budget=8.0` means 8 GB; `0.5` means 512 MB; a plain int like
 `8` is accepted as `8.0`. Strings are never parsed — `"8GB"` raises
 `TypeError` showing the float form. The optional `expert_cache` (also
-a float in GB) sizes the expert cache directly; without it, the cache
-gets whatever budget remains after the resident trunk and a 256 MiB
-reserve for KV cache and activations.
+a float in GB) sizes the streamed-weight cache directly — experts for
+MoE models, layers for dense Qwen; without it, the cache gets
+whatever budget remains after the resident trunk and a 256 MiB
+reserve for KV cache and activations. For a dense model:
+
+```python
+engine = InferenceEngine("Qwen/Qwen3-0.6B", device="cpu", memory_budget=0.65)
+print(engine.generate("Explain quantum computing.", max_tokens=200, temperature=0.7))
+print(engine.streaming_stats())  # mode: "dense-layer"
+```
+
+When the layer cache can hold at least two layers, the next layer is
+prefetched on a background thread while the current one computes.
 
 The CLI takes the same numbers:
 
@@ -45,8 +61,9 @@ llmforge generate --model ibm-granite/granite-3.1-1b-a400m-instruct \
 
 ## What the budget covers
 
-The budget covers the resident trunk weights (embeddings, attention,
-routers, norms), the expert cache, and the KV/activation reserve.
+The budget covers the resident trunk weights (embeddings, final norm,
+untied `lm_head`; plus attention, routers and norms for MoE), the
+streamed-weight cache, and the KV/activation reserve.
 Weights keep the checkpoint's storage dtype on both load paths —
 a bf16 checkpoint's trunk and cached experts are bf16, so accounting
 is in stored-dtype bytes (a float32 checkpoint is accounted, and
@@ -60,19 +77,22 @@ minimum viable budget in the message instead of OOM-killing later.
 ## Scope of this version
 
 - Granite MoE (`granitemoe`, fused stacked experts, verified on the
-  real checkpoint) and OLMoE (`olmoe`, separate gate/up/down
-  experts; layout code and synthetic tests in place, real-model
-  streamed run not yet verified) checkpoints only, CPU only,
-  inference only. Dense models and other MoE families raise a clear
-  error rather than silently falling back to the resident path, as
-  does a checkpoint whose expert tensors do not match its family's
+  real checkpoint), OLMoE (`olmoe`, separate gate/up/down experts;
+  layout code and synthetic tests in place, real-model streamed run
+  not yet verified) and dense Qwen (`qwen2`/`qwen3`, whole layers
+  streamed; verified on Qwen3-0.6B, qwen2 synthetic-tested)
+  checkpoints only, CPU only, inference only. Other families raise a
+  clear error rather than silently falling back to the resident
+  path, as does a checkpoint whose tensors do not match its family's
   layout. OLMoE checkpoints with expert biases (`mlp_bias=True`) are
-  not supported yet.
+  not supported yet. Streamed dense layers are not in
+  `model.parameters()`/`state_dict()` — they live on disk — so
+  saving or fine-tuning a streamed model is not supported.
 - No quantized experts, no adapters, no `bits < 16`, no `offload=True`,
   no tensor parallelism in combination with `memory_budget` — each is
   an explicit error, not silently ignored.
 - The checkpoint must be on local disk (it is downloaded as usual);
-  expert reads come from that file, so a fast SSD matters at small
+  streamed reads come from that file, so a fast SSD matters at small
   budgets.
 
 ## Verified numbers
@@ -120,12 +140,41 @@ time. At `expert_cache=0.25` the cache holds 85 of the 768 experts,
 and the routed working set cycles through far more than that, so the
 hit rate is 0% and nearly every fetch evicts — yet peak RSS drops
 from 2.75 GiB resident to 0.95 GiB, under the 1.0 GB weights+cache
-budget plus torch overhead. Note `InferenceEngine.generate`
-currently recomputes the full sequence each step (no KV cache), which
-multiplies expert fetches; the bytes-read column reflects that, not a
-per-token lower bound. Reproduce with
+budget plus torch overhead. `InferenceEngine.generate`/`chat`
+use the KV cache, so each token forwards once. Reproduce with
 `python tests/test_streaming_granite.py` (loads the real model, two
 budgets, asserts the resident token ids).
+
+## Dense Qwen numbers
+
+Measured 2026-12-16 on the same VM, `Qwen/Qwen3-0.6B` (28 layers,
+bf16, tied embeddings: trunk 311 MB, one layer 30 MiB, all layers
+841 MiB), greedy, prompt `The capital of France is`, 24 tokens, KV
+cache on. Token ids identical to resident at both budgets:
+
+| run | peak RSS | s/token | bytes read/token |
+|-----|----------|---------|------------------|
+| resident (no budget) | 1.79 GiB | 0.61 | — |
+| `memory_budget=8.0` (all layers cached) | 1.89 GiB | 0.82 | 0.04 GiB |
+| `memory_budget=0.65` (~3 layers cached) | 1.41 GiB | 5.76 | 0.95 GiB |
+
+The small-budget run is disk-bound on this VM: every token re-reads
+nearly all 841 MiB of layers, and under memory pressure much of that
+comes from disk rather than page cache, so it ran ~9x slower than
+resident while saving ~0.4 GiB of RSS (torch/tokenizer overhead sits
+outside the budget and dominates what remains). A budget only avoids
+re-reads once it covers trunk + reserve + every layer (~1.36 GB
+here); between that and the minimum (~0.57 GB) you are trading time
+for RAM at roughly the disk's read speed. Prefetching the next layer
+while the current computes is implemented, but it cannot hide reads
+the disk itself cannot keep up with. A 200-token sampled run
+(`generate("Explain quantum computing.", max_tokens=200,
+temperature=0.7)`) took 1.27 s/token at `memory_budget=0.65`
+(1.44 GiB peak RSS, 178 GB read) and 0.37 s/token at
+`memory_budget=1.5` (1.98 GiB, all layers cached after the first
+token), against 0.29 s/token and 1.81 GiB resident; small-budget
+speed varies a lot with page-cache pressure, as the greedy table
+shows. Reproduce with `python tests/test_streaming_qwen.py`.
 
 ## Credit
 

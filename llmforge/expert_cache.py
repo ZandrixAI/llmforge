@@ -1,4 +1,5 @@
-"""Byte-budgeted LRU cache for streamed MoE experts, plus the
+"""Byte-budgeted LRU cache for streamed weights (MoE experts or dense
+layers), plus the
 float-GB budget validation shared by the streaming load path.
 
 No torch import here: the cache is generic over the values it holds,
@@ -7,6 +8,7 @@ runtime installed.
 """
 
 import math
+import threading
 from collections import OrderedDict
 
 GB = 1024**3
@@ -69,28 +71,52 @@ class ExpertCache:
             raise ValueError(f"expert cache budget must be > 0 bytes; got {max_bytes}")
         self.max_bytes = int(max_bytes)
         self._entries = OrderedDict()  # key -> (value, resident_bytes)
+        self._prefetched = set()  # loaded by prefetch, not yet demanded
         self._current_bytes = 0
         self.hits = 0
         self.misses = 0
         self.evictions = 0
         self.bytes_read = 0
+        # Dense layer prefetch fetches the next layer on a background
+        # thread while the current one computes; the lock keeps the
+        # LRU bookkeeping consistent. Loaders run under the lock, so a
+        # fetch for a layer being prefetched waits for that read.
+        self._lock = threading.Lock()
 
-    def get(self, key, loader):
+    def get(self, key, loader, count=True):
+        # count=False is for prefetch. A prefetched entry counts as a
+        # miss when it is first demanded (it cost a disk read for that
+        # token), not as a hit; only entries already used and still
+        # resident count as hits. That keeps hit_rate honest under
+        # eviction instead of crediting prefetch loads as hits.
+        with self._lock:
+            return self._get_locked(key, loader, count)
+
+    def _get_locked(self, key, loader, count=True):
         entry = self._entries.get(key)
         if entry is not None:
-            self.hits += 1
+            if count:
+                if key in self._prefetched:
+                    self._prefetched.discard(key)
+                    self.misses += 1
+                else:
+                    self.hits += 1
             self._entries.move_to_end(key)
             return entry[0]
-        self.misses += 1
+        if count:
+            self.misses += 1
         value, resident_bytes, bytes_read = loader()
         self.bytes_read += bytes_read
         if resident_bytes > self.max_bytes:
             return value
         while self._current_bytes + resident_bytes > self.max_bytes:
-            _, (_, evicted_bytes) = self._entries.popitem(last=False)
+            evicted_key, (_, evicted_bytes) = self._entries.popitem(last=False)
+            self._prefetched.discard(evicted_key)
             self._current_bytes -= evicted_bytes
             self.evictions += 1
         self._entries[key] = (value, resident_bytes)
+        if not count:
+            self._prefetched.add(key)
         self._current_bytes += resident_bytes
         return value
 

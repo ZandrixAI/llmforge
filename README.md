@@ -14,7 +14,7 @@ A note on where this came from: LLMForge started as a clone of [mlx-lm](https://
 ## Key Features
 
 - **Multi-Device Support**: Run models on CPU, CUDA GPUs, Apple MPS, or TPU with automatic device detection
-- **Expert Streaming**: run a MoE model under a memory budget (`memory_budget=8.0`, float GB) with experts streamed from disk through an LRU cache; verified on Granite MoE on CPU, OLMoE layout included (see the demo below)
+- **Streaming**: run a model under a memory budget (`memory_budget=8.0`, float GB) with weights streamed from disk through an LRU cache — MoE experts (verified on Granite MoE on CPU, OLMoE layout included) or dense Qwen2/Qwen3 transformer layers (verified on Qwen3-0.6B) (see the demo below)
 - **Quantization & Offloading**: 4/8-bit weight quantization (`bits=`) and layer offloading options for larger models. These paths exist in code but are not benchmarked yet
 - **RL Self-Improvement**: Improve outputs without fine-tuning using:
   - Self-critique (model critiques its own output)
@@ -217,8 +217,13 @@ for what the budget covers, the current scope (Granite MoE verified,
 OLMoE layout included but not yet verified on the real checkpoint,
 CPU, inference only), and the speed tradeoff.
 
-Larger models like `Qwen/Qwen3-0.6B` (quickstart above) use the same API
-but have not been benchmarked here yet.
+Dense Qwen models stream whole layers under the same parameter:
+`InferenceEngine("Qwen/Qwen3-0.6B", device="cpu", memory_budget=0.65)`
+keeps the 311 MB tied-embedding trunk resident and caches ~3 of 28
+layers, with greedy token ids identical to resident. It is a RAM-for-time
+trade: every token re-reads the evicted layers, so on this VM it ran
+5.76 s/token at 1.41 GiB peak RSS against 0.61 s/token and 1.79 GiB
+resident. See the guide above for the full table.
 
 ## Configuration Options
 

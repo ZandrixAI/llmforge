@@ -93,7 +93,8 @@ def setup_arg_parser():
         default=None,
         help=(
             "Memory budget in GB as a float (e.g. 8.0). Passing it "
-            "selects the expert-streaming load path; omit it for the "
+            "selects the streaming load path (MoE experts or dense "
+            "Qwen layers); omit it for the "
             "existing resident path."
         ),
     )
@@ -101,7 +102,7 @@ def setup_arg_parser():
         "--expert-cache",
         type=float,
         default=None,
-        help="Expert cache size in GB as a float; only with --memory-budget.",
+        help="Streamed-weight cache size in GB as a float; only with --memory-budget.",
     )
     parser.add_argument(
         "--trust-remote-code",

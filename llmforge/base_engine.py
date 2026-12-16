@@ -112,9 +112,12 @@ class BaseEngine:
             group_size: Quantization group size for bits < 16.
             offload: Enable layer offloading (layers move GPU↔CPU on-the-fly)
             memory_budget: Memory budget as a float in GB (e.g. 8.0).
-                Passing it selects the separate expert-streaming load
-                path; None (the default) is the existing resident path.
-            expert_cache: Expert cache size as a float in GB; only
+                Passing it selects the separate streaming load path
+                (MoE experts for granitemoe/olmoe, dense transformer
+                layers for qwen2/qwen3); None (the default) is the
+                existing resident path.
+            expert_cache: Streamed-weight cache size as a float in GB
+                (experts for MoE models, layers for dense Qwen); only
                 applies together with memory_budget.
         """
         # Validate bits before device checks or any download: an
@@ -230,9 +233,11 @@ class BaseEngine:
             if isinstance(module, QuantizedLinear)
         )
         if streaming:
-            # Expert weights live on disk, not in parameters().
+            # Streamed weights live on disk, not in parameters().
             info = self.model.streaming_info
-            self.model_params += info["total_expert_params"]
+            self.model_params += info.get(
+                "total_streamed_params", info.get("total_expert_params", 0)
+            )
         self._use_rust = False
         self._tensor_parallel = tensor_parallel
 
@@ -244,7 +249,7 @@ class BaseEngine:
         )
 
     def streaming_stats(self) -> dict:
-        """Expert-streaming cache/budget stats for this engine."""
+        """Streaming cache/budget stats for this engine."""
         stats = getattr(self.model, "streaming_stats", None)
         if stats is None:
             raise RuntimeError(

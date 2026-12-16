@@ -1,23 +1,34 @@
-"""Second, separate load path: expert streaming under a memory budget.
+"""Second, separate load path: streaming under a memory budget.
 
 Selected only by passing ``memory_budget`` (a float, in GB) alongside
 the model name. The existing resident path in ``utils.load_model`` is
 not changed and stays the default; this module shares only small
 helpers (download, config, tokenizer, model-class lookup) with it.
 
-Supported families, each with an explicit expert-layout mapping in
-the registry below: Granite MoE (``granitemoe``, fused stacked
+Supported families, each with an explicit layout mapping below, on
+CPU: Granite MoE (``granitemoe``, fused stacked
 ``input_linear``/``output_linear`` experts) and OLMoE (``olmoe``,
-separate ``gate_proj``/``up_proj``/``down_proj`` per expert), on CPU.
-The dense trunk (embeddings, attention, routers, norms) loads
-resident in the checkpoint's storage dtype (bf16/fp16 checkpoints
-stay bf16/fp16, float32 stays float32, matching the resident path);
-routed experts stay in the checkpoint on disk and are fetched per
+separate ``gate_proj``/``up_proj``/``down_proj`` per expert) stream
+routed experts; dense Qwen (``qwen2``/``qwen3``) streams whole
+transformer layers. The resident trunk (embeddings, final norm,
+untied ``lm_head``; plus attention/routers/norms for MoE) loads in
+the checkpoint's storage dtype (bf16/fp16 checkpoints stay
+bf16/fp16, float32 stays float32, matching the resident path);
+streamed weights stay in the checkpoint on disk and are fetched per
 token through a byte-budgeted LRU cache that holds them in that
-same dtype, so budget accounting is in stored-dtype bytes. Anything else is a clear
-error, never a silent fallback to the resident path.
+same dtype, so budget accounting is in stored-dtype bytes. Anything
+else is a clear error, never a silent fallback to the resident path.
+
+Dense layer streaming re-reads every layer on every token once the
+cache can no longer hold them all: unlike MoE experts, every dense
+layer is used by every token, so a small budget trades disk reads
+for RAM on each step. When the layer cache can hold at least two
+layers, the next layer is prefetched on a background thread while
+the current one computes.
 """
 
+import math
+import threading
 from pathlib import Path
 
 import torch
@@ -32,7 +43,8 @@ from .weight_store import WeightStore
 # separately in streaming_stats().
 RESERVE_BYTES = 256 * 1024**2
 
-SUPPORTED_MODEL_TYPES = ("granitemoe", "olmoe")
+SUPPORTED_MODEL_TYPES = ("granitemoe", "olmoe", "qwen2", "qwen3")
+DENSE_MODEL_TYPES = ("qwen2", "qwen3")
 
 
 def _numel(shape):
@@ -258,29 +270,33 @@ def _sizing(store, args, layout, expert_keys, dtype):
 
 
 def _plan_cache(budget_bytes, cache_bytes, trunk_bytes, per_expert_resident,
-                total_expert_resident):
+                total_expert_resident, noun="expert"):
     if cache_bytes is None:
         cache_bytes = budget_bytes - trunk_bytes - RESERVE_BYTES
         if cache_bytes < per_expert_resident:
             minimum = (trunk_bytes + RESERVE_BYTES + per_expert_resident) / GB
+            # Round up so the suggested value actually loads.
+            minimum = math.ceil(minimum * 10000) / 10000
             raise ValueError(
                 f"memory_budget is too small for this model: the resident "
-                f"trunk alone is {trunk_bytes / GB:.2f} GB, plus "
+                f"trunk alone is {trunk_bytes / GB:.2f} GB "
+                f"({trunk_bytes / 1024**2:.1f} MiB), plus "
                 f"a {RESERVE_BYTES / GB:.2f} GB reserve for KV cache and "
-                f"activations. Pass memory_budget of at least "
-                f"{minimum:.2f} (float, in GB)."
+                f"activations and one {noun} "
+                f"({per_expert_resident / 1024**2:.1f} MiB). Pass "
+                f"memory_budget of at least {minimum:.4f} (float, in GB)."
             )
     elif trunk_bytes + cache_bytes + RESERVE_BYTES > budget_bytes:
         raise ValueError(
             f"memory_budget does not cover trunk "
-            f"({trunk_bytes / GB:.2f} GB) + expert_cache "
+            f"({trunk_bytes / GB:.2f} GB) + {noun} cache "
             f"({cache_bytes / GB:.2f} GB) + reserve "
             f"({RESERVE_BYTES / GB:.2f} GB). Increase memory_budget or "
             "reduce expert_cache (floats, in GB)."
         )
     if cache_bytes < per_expert_resident:
         raise ValueError(
-            f"expert_cache is smaller than one expert "
+            f"cache is smaller than one {noun} "
             f"({per_expert_resident / 1024**2:.2f} MiB); "
             f"pass expert_cache of at least "
             f"{per_expert_resident / GB:.6f} (float, in GB)."
@@ -304,6 +320,228 @@ def _materialize_rope_buffers(model):
                 f"memory_budget streaming: buffer {name} has no checkpoint "
                 "value and cannot be materialized; unsupported model."
             )
+
+
+
+class _StreamingDenseLayer(nn.Module):
+    """One dense transformer block whose weights live on disk.
+
+    The real block is held outside the module tree (``object.__setattr__``)
+    so its meta parameters never appear in ``named_parameters()`` /
+    ``state_dict()`` and ``model.to(device)`` only moves the resident
+    trunk. On each forward the layer's tensors are fetched through the
+    byte-budgeted cache, swapped into the block, and swapped back out
+    for meta placeholders afterwards, so an evicted layer's tensors are
+    actually freed instead of staying referenced by the block.
+    """
+
+    def __init__(self, block, provider, prefetch=None):
+        super().__init__()
+        object.__setattr__(self, "_block", block)
+        object.__setattr__(self, "_provider", provider)
+        object.__setattr__(self, "_prefetch", prefetch)
+        placeholders = {}
+        targets = {}
+        for name, param in block.named_parameters():
+            parent_name, _, attr = name.rpartition(".")
+            parent = block.get_submodule(parent_name) if parent_name else block
+            targets[name] = (parent, attr)
+            placeholders[name] = param  # meta placeholder, restored after use
+        object.__setattr__(self, "_targets", targets)
+        object.__setattr__(self, "_placeholders", placeholders)
+        self.num_attention_heads = getattr(block, "num_attention_heads", None)
+        self.hidden_size = getattr(block, "hidden_size", None)
+
+    def forward(self, x, mask=None, cache=None):
+        if self.training:
+            raise RuntimeError(
+                "memory_budget dense layer streaming is inference-only; "
+                "call model.eval() first."
+            )
+        weights = self._provider()
+        if self._prefetch is not None:
+            self._prefetch()
+        for name, tensor in weights.items():
+            parent, attr = self._targets[name]
+            setattr(parent, attr, nn.Parameter(tensor, requires_grad=False))
+        try:
+            return self._block(x, mask, cache)
+        finally:
+            for name, placeholder in self._placeholders.items():
+                parent, attr = self._targets[name]
+                setattr(parent, attr, placeholder)
+
+
+def _load_dense_streaming_model(model_path, config, model_type, budget_bytes,
+                                cache_bytes, memory_budget):
+    """Dense Qwen: trunk resident, transformer layers streamed.
+
+    The expected checkpoint layout is derived from the model class
+    itself: every parameter under ``model.layers.{i}.`` is streamed,
+    everything else (embeddings, final norm, untied lm_head) is
+    resident trunk. A checkpoint tensor that is neither a model
+    parameter, a tied ``lm_head.weight``, nor a qwen2 rotary
+    ``inv_freq`` buffer (dropped by that model's ``sanitize`` on the
+    resident path) is a clear error.
+    """
+    from .utils import _get_classes
+
+    model_class, model_args_class = _get_classes(config=config)
+    args = model_args_class.from_dict(config)
+    store = WeightStore(model_path)
+    dtype = _storage_dtype(store)
+    element_size = torch.empty((), dtype=dtype).element_size()
+
+    previous_dtype = torch.get_default_dtype()
+    torch.set_default_dtype(dtype)
+    try:
+        with torch.device("meta"):
+            model = model_class(args)
+    finally:
+        torch.set_default_dtype(previous_dtype)
+
+    num_layers = len(model.model.layers)
+    layer_params = [[] for _ in range(num_layers)]  # (relative name, full name)
+    trunk_params = []
+    for name, param in model.named_parameters():
+        parts = name.split(".")
+        if parts[:2] == ["model", "layers"] and parts[2].isdigit():
+            layer_params[int(parts[2])].append((".".join(parts[3:]), name))
+        else:
+            trunk_params.append(name)
+        if name not in store:
+            raise ValueError(
+                f"memory_budget streaming: weight {name} is missing from "
+                "the checkpoint; unsupported layout for dense streaming."
+            )
+        if store.shape(name) != tuple(param.shape):
+            raise ValueError(
+                f"memory_budget streaming: {name} has shape "
+                f"{store.shape(name)}, expected {tuple(param.shape)}; "
+                "unsupported checkpoint layout."
+            )
+    if not num_layers or any(not params for params in layer_params):
+        raise ValueError(
+            "memory_budget streaming: model has no streamable "
+            "transformer layers; unsupported layout."
+        )
+    accounted = {name for name, _ in model.named_parameters()}
+    leftover = {
+        name for name in store.keys() - accounted
+        if name != "lm_head.weight"
+        and not name.endswith(".self_attn.rotary_emb.inv_freq")
+    }
+    if leftover:
+        raise ValueError(
+            "memory_budget streaming: checkpoint tensors not accounted "
+            f"for: {sorted(leftover)[:5]}; unsupported layout."
+        )
+    if "lm_head.weight" in store and getattr(args, "tie_word_embeddings", True):
+        pass  # tied duplicate of the embedding; not loaded separately
+    elif "lm_head.weight" in store and "lm_head.weight" not in accounted:
+        raise ValueError(
+            "memory_budget streaming: untied lm_head.weight is not part "
+            "of the model; unsupported layout."
+        )
+
+    def resident_bytes(names):
+        return sum(_numel(store.shape(n)) * element_size for n in names)
+
+    trunk_bytes = resident_bytes(trunk_params)
+    per_layer = [resident_bytes([full for _, full in params])
+                 for params in layer_params]
+    per_layer_bytes = max(per_layer)
+    total_layer_bytes = sum(per_layer)
+    cache_bytes = _plan_cache(
+        budget_bytes, cache_bytes, trunk_bytes, per_layer_bytes,
+        total_layer_bytes, noun="layer",
+    )
+    cache = ExpertCache(cache_bytes)
+    # Prefetch only when the cache can hold the current and next layer
+    # at once; with a one-layer cache the prefetched layer would evict
+    # the one still computing and quietly exceed the budget in RAM.
+    prefetch_enabled = cache_bytes >= 2 * per_layer_bytes
+
+    def provider_for_layer(layer):
+        params = layer_params[layer]
+
+        def loader():
+            weights = {}
+            disk_bytes = 0
+            for relative, full in params:
+                tensor = store.get(full)
+                if tensor.is_floating_point() and tensor.dtype != dtype:
+                    tensor = tensor.to(dtype)
+                weights[relative] = tensor
+                disk_bytes += store.stored_bytes(full)
+            return weights, per_layer[layer], disk_bytes
+
+        return lambda count=True: cache.get(("layer", layer), loader, count=count)
+
+    providers = [provider_for_layer(i) for i in range(num_layers)]
+
+    def prefetch_for_layer(layer):
+        if not prefetch_enabled or layer + 1 >= num_layers:
+            return None
+        nxt = providers[layer + 1]
+
+        def prefetch():
+            def run():
+                try:
+                    nxt(count=False)
+                except Exception:
+                    pass  # the real fetch on the main thread re-raises
+
+            threading.Thread(target=run, daemon=True).start()
+
+        return prefetch
+
+    for layer_idx, block in enumerate(list(model.model.layers)):
+        _materialize_rope_buffers(block)
+        model.model.layers[layer_idx] = _StreamingDenseLayer(
+            block, providers[layer_idx], prefetch_for_layer(layer_idx)
+        )
+
+    consumed = set()
+    with torch.no_grad():
+        for name in trunk_params:
+            tensor = store.get(name)
+            if tensor.is_floating_point() and tensor.dtype != dtype:
+                tensor = tensor.to(dtype)
+            parent_name, _, attr = name.rpartition(".")
+            parent = model.get_submodule(parent_name) if parent_name else model
+            setattr(parent, attr, nn.Parameter(tensor, requires_grad=False))
+            consumed.add(name)
+    _materialize_rope_buffers(model)
+
+    model.eval()
+    info = {
+        "streaming": True,
+        "mode": "dense-layer",
+        "model_type": model_type,
+        "layer_layout": "dense-transformer-layers",
+        "memory_budget_gb": float(memory_budget),
+        "layer_cache_gb": cache_bytes / GB,
+        "trunk_bytes": trunk_bytes,
+        "reserve_bytes": RESERVE_BYTES,
+        "num_layers": num_layers,
+        "per_layer_bytes": per_layer_bytes,
+        "total_layer_bytes": total_layer_bytes,
+        "prefetch": prefetch_enabled,
+        "dtype": str(dtype).removeprefix("torch."),
+        "total_streamed_params": total_layer_bytes // element_size,
+        "budget_covers": "trunk weights + layer cache + KV/activation reserve",
+        "budget_excludes": "torch/interpreter overhead",
+    }
+    model.streaming_info = info
+    model._weight_store = store
+    model._layer_cache = cache
+
+    def streaming_stats():
+        return {**info, **cache.stats()}
+
+    model.streaming_stats = streaming_stats
+    return model, config
 
 
 def load_streaming_model(model_path, memory_budget, expert_cache=None,
@@ -330,10 +568,16 @@ def load_streaming_model(model_path, memory_budget, expert_cache=None,
     if model_type not in SUPPORTED_MODEL_TYPES:
         raise ValueError(
             f"memory_budget streaming currently supports only "
-            f"{', '.join(SUPPORTED_MODEL_TYPES)} models; got "
-            f"model_type={model_type!r}. Dense and other MoE families "
-            "are not streamed yet — load without memory_budget for the "
-            "resident path."
+            f"{', '.join(SUPPORTED_MODEL_TYPES)} models (MoE expert "
+            f"streaming for granitemoe/olmoe, dense layer streaming "
+            f"for qwen2/qwen3); got model_type={model_type!r}. Other "
+            "families are not streamed yet — load without "
+            "memory_budget for the resident path."
+        )
+    if model_type in DENSE_MODEL_TYPES:
+        return _load_dense_streaming_model(
+            model_path, config, model_type, budget_bytes, cache_bytes,
+            memory_budget,
         )
 
     model_class, model_args_class = _get_classes(config=config)
@@ -394,6 +638,7 @@ def load_streaming_model(model_path, memory_budget, expert_cache=None,
     model.eval()
     info = {
         "streaming": True,
+        "mode": "expert",
         "model_type": model_type,
         "expert_layout": layout.name,
         "memory_budget_gb": float(memory_budget),
@@ -404,6 +649,9 @@ def load_streaming_model(model_path, memory_budget, expert_cache=None,
         "per_expert_bytes": per_expert_resident,
         "dtype": str(dtype).removeprefix("torch."),
         "total_expert_params": (
+            total_expert // torch.empty((), dtype=dtype).element_size()
+        ),
+        "total_streamed_params": (
             total_expert // torch.empty((), dtype=dtype).element_size()
         ),
         "budget_covers": "trunk weights + expert cache + KV/activation reserve",

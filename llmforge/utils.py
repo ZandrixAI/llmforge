@@ -799,10 +799,11 @@ def load(
         return_config (bool: If ``True`` return the model config as the last item..
         revision (str, optional): A revision id which can be a branch name, a tag, or a commit hash.
         memory_budget (float, optional): Memory budget in GB, e.g. ``8.0``.
-            Passing it selects the separate expert-streaming load path
+            Passing it selects the separate streaming load path
             (see ``llmforge.streaming_loader``); ``None`` (the default)
             is the existing resident path, unchanged.
-        expert_cache (float, optional): Expert cache size in GB; only
+        expert_cache (float, optional): Streamed-weight cache size
+            in GB; only
             applies together with ``memory_budget``.
         bits (int): 16 = full precision (default), 8/4 = quantized
             linear layers (quantized during load). Cannot combine
