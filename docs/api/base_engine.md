@@ -27,8 +27,8 @@ class BaseEngine:
 | `tensor_parallel` | bool | True | Auto-shard across devices |
 | `bits` | int | 16 | Quantization bits: 16 (full), 8 (INT8), 4 (INT4) |
 | `offload` | bool | False | Enable layer offloading |
-| `memory_budget` | float | None | Memory budget in GB (e.g. `8.0`); passing it selects the expert-streaming load path (see the expert streaming guide) |
-| `expert_cache` | float | None | Expert cache size in GB; only with `memory_budget` |
+| `memory_budget` | float | None | Memory budget in GB (e.g. `8.0`); passing it selects the streaming load path — MoE experts for granitemoe/olmoe, dense layers for qwen2/qwen3 (see the streaming guide) |
+| `expert_cache` | float | None | Streamed-weight cache size in GB; only with `memory_budget` |
 
 ## Methods
 
