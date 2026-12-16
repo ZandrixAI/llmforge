@@ -237,11 +237,6 @@ class BaseEngine:
             )
         return stats()
 
-    def _make_cache(self):
-        """Create a fresh KV cache for generation."""
-        cache = {"offset": 0}
-        return cache
-
     def _get_eos_ids(self) -> set:
         """Get end-of-sequence token IDs."""
         eos_ids = set()
@@ -255,8 +250,13 @@ class BaseEngine:
                 eos_ids.add(eos_id)
         return eos_ids
 
-    def _forward(self, input_ids: torch.Tensor, cache: dict = None):
-        """Core model forward pass. Subclasses may override."""
+    def _forward(self, input_ids: torch.Tensor):
+        """Single-shot forward pass, no KV cache. Returns last-token logits.
+
+        Generation goes through generate_step with a real prompt cache
+        (see InferenceEngine); this stays for callers that just need the
+        logits for one sequence.
+        """
         with torch.no_grad():
             # Ensure input is 2D [batch, seq]
             if len(input_ids.shape) == 1:

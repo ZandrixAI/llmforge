@@ -3,12 +3,15 @@ LLMForge - Clean Inference Engine
 Works on CPU, GPU (CUDA), MPS (Apple Silicon), and TPU.
 """
 
-from typing import List, Optional
+from typing import List
 
 import torch
 import torch.nn.functional as F
 
 from llmforge.base_engine import BaseEngine
+from llmforge.generate import generate_step
+from llmforge.models.cache import make_prompt_cache
+from llmforge.sample_utils import make_sampler
 
 
 class InferenceEngine(BaseEngine):
@@ -29,44 +32,41 @@ class InferenceEngine(BaseEngine):
         probs = F.softmax(logits, dim=-1)
         return torch.multinomial(probs, num_samples=1).item()
 
+    def _generate_ids(self, input_ids, max_tokens, temperature):
+        """Generate token ids through generate_step with a fresh KV cache.
+
+        The prompt is prefilled once and each step after that forwards a
+        single token, instead of re-running the whole sequence per token.
+        """
+        if max_tokens <= 0:
+            return []
+        prompt = torch.tensor(input_ids, device=self.device)
+        # temperature <= 0 stays greedy: generate_step's default sampler
+        # is argmax. Above 0, use the same sampler the CLI/server use.
+        sampler = make_sampler(temp=temperature) if temperature > 0 else None
+        generated = []
+        with torch.no_grad():
+            for token_id, _logprobs in generate_step(
+                prompt,
+                self.model,
+                max_tokens=max_tokens,
+                sampler=sampler,
+                prompt_cache=make_prompt_cache(self.model),
+            ):
+                if token_id in self.eos_token_ids:
+                    break
+                generated.append(token_id)
+        return generated
+
     def generate(self, prompt: str, max_tokens: int = 128, temperature: float = 0.7) -> str:
         """Plain text generation."""
         input_ids = self.tokenizer.encode(prompt, add_special_tokens=True)
-        current_ids = torch.tensor(input_ids).unsqueeze(0).to(self.device)
-        
-        results = []
-        for step in range(max_tokens):
-            logits = self._forward(current_ids)
-            next_logits = logits[0, -1, :] if len(logits.shape) == 3 else logits.squeeze()
-            
-            token_id = self._sample_token(next_logits, temperature)
-            if token_id in self.eos_token_ids:
-                break
-            
-            text = self.tokenizer.decode([token_id], skip_special_tokens=True)
-            results.append(text)
-            
-            current_ids = torch.cat([current_ids, torch.tensor([[token_id]]).to(self.device)], dim=1)
-        
-        return "".join(results)
+        generated = self._generate_ids(input_ids, max_tokens, temperature)
+        return self.tokenizer.decode(generated, skip_special_tokens=True)
 
     def chat(self, messages: List[dict], max_tokens: int = 128, temperature: float = 0.7, enable_thinking: bool = False) -> str:
         """Chat format generation."""
         chat_prompt = self.tokenizer.apply_chat_template(messages, add_generation_prompt=True, tokenize=False)
-        current_ids = torch.tensor(self.tokenizer.encode(chat_prompt, add_special_tokens=True)).unsqueeze(0).to(self.device)
-        
-        results = []
-        for step in range(max_tokens):
-            logits = self._forward(current_ids)
-            next_logits = logits[0, -1, :] if len(logits.shape) == 3 else logits.squeeze()
-            
-            token_id = self._sample_token(next_logits, temperature)
-            if token_id in self.eos_token_ids:
-                break
-            
-            text = self.tokenizer.decode([token_id], skip_special_tokens=True)
-            results.append(text)
-            
-            current_ids = torch.cat([current_ids, torch.tensor([[token_id]]).to(self.device)], dim=1)
-        
-        return "".join(results)
+        input_ids = self.tokenizer.encode(chat_prompt, add_special_tokens=True)
+        generated = self._generate_ids(input_ids, max_tokens, temperature)
+        return self.tokenizer.decode(generated, skip_special_tokens=True)
