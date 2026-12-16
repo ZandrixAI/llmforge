@@ -72,6 +72,24 @@ class RoPE(nn.Module):
         return self._compute_rope(x, offset, freqs=freqs)
 
 
+def _scaled_rope_angles(x, offset, freqs):
+    # Sequence length is shape[-2] for both 3D (B, L, D) and
+    # 4D (B, H, L, D); shape[1] is heads in 4D (audit B1).
+    positions = torch.arange(
+        offset, offset + x.shape[-2], dtype=torch.float32, device=x.device
+    )
+    angles = torch.outer(positions, freqs)
+    cos = torch.cos(angles).to(x.dtype)
+    sin = torch.sin(angles).to(x.dtype)
+    if x.dim() == 4:
+        cos = cos.view(1, 1, *cos.shape)
+        sin = sin.view(1, 1, *sin.shape)
+    elif x.dim() == 3:
+        cos = cos.unsqueeze(0)
+        sin = sin.unsqueeze(0)
+    return cos, sin
+
+
 class SuScaledRoPE(nn.Module):
     def __init__(
         self,
@@ -107,13 +125,7 @@ class SuScaledRoPE(nn.Module):
         return self._apply_rope(x, offset)
 
     def _apply_rope(self, x, offset):
-        freqs = self._freqs.to(x.device)
-        positions = torch.arange(
-            offset, offset + x.shape[1], dtype=torch.float32, device=x.device
-        )
-        angles = torch.outer(positions, freqs)
-        cos = torch.cos(angles).to(x.dtype)
-        sin = torch.sin(angles).to(x.dtype)
+        cos, sin = _scaled_rope_angles(x, offset, self._freqs.to(x.device))
         x1 = x[..., : self.dim // 2]
         x2 = x[..., self.dim // 2 : self.dim]
         rx1 = x1 * cos - x2 * sin
@@ -169,13 +181,7 @@ class Llama3RoPE(nn.Module):
         )
 
     def forward(self, x, offset: int = 0):
-        freqs = self._freqs.to(x.device)
-        positions = torch.arange(
-            offset, offset + x.shape[1], dtype=torch.float32, device=x.device
-        )
-        angles = torch.outer(positions, freqs)
-        cos = torch.cos(angles).to(x.dtype)
-        sin = torch.sin(angles).to(x.dtype)
+        cos, sin = _scaled_rope_angles(x, offset, self._freqs.to(x.device))
         x1 = x[..., : self.dims // 2]
         x2 = x[..., self.dims // 2 : self.dims]
         rx1 = x1 * cos - x2 * sin
@@ -248,13 +254,7 @@ class YarnRoPE(nn.Module):
         if self.mscale != 1.0:
             x = x.clone()
             x[..., : self.dims] = self.mscale * x[..., : self.dims]
-        freqs = self._freqs.to(x.device)
-        positions = torch.arange(
-            offset, offset + x.shape[1], dtype=torch.float32, device=x.device
-        )
-        angles = torch.outer(positions, freqs)
-        cos = torch.cos(angles).to(x.dtype)
-        sin = torch.sin(angles).to(x.dtype)
+        cos, sin = _scaled_rope_angles(x, offset, self._freqs.to(x.device))
         x1 = x[..., : self.dims // 2]
         x2 = x[..., self.dims // 2 : self.dims]
         rx1 = x1 * cos - x2 * sin
