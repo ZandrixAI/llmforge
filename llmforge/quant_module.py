@@ -26,6 +26,7 @@ Usage:
 
 import math
 from collections import Counter
+from typing import NamedTuple
 
 import torch
 import torch.nn as nn
@@ -114,6 +115,63 @@ def quantize_weight(tensor: torch.Tensor, bits: int, group_size: int = DEFAULT_G
             q = F.pad(q, (0, 1))
         packed = q[:, 0::2] | (q[:, 1::2] << 4)
     return packed.contiguous(), scales16.contiguous(), minimums16.contiguous()
+
+
+def dequantize_packed(packed, scales, minimums, bits, group_size,
+                      in_features, dtype=torch.float32):
+    """Reconstruct a float weight from quantize_weight() output."""
+    out_features = packed.shape[0]
+    if bits == 4:
+        q = torch.stack([packed & 0xF, (packed >> 4) & 0xF], dim=-1)
+        q = q.reshape(out_features, -1)[:, :in_features]
+    else:
+        q = packed
+    n_groups = scales.shape[1]
+    padded_in = n_groups * group_size
+    if padded_in != in_features:
+        q = F.pad(q, (0, padded_in - in_features))
+    grouped = q.reshape(out_features, n_groups, group_size)
+    weight = grouped.to(dtype)
+    weight.mul_(scales.to(dtype).unsqueeze(-1))
+    weight.add_(minimums.to(dtype).unsqueeze(-1))
+    weight = weight.reshape(out_features, padded_in)[:, :in_features]
+    return weight.contiguous()
+
+
+class QuantizedWeight(NamedTuple):
+    """One quantized matrix as stored in the streamed-expert cache.
+
+    The cache holds this packed form (that is what the memory budget
+    accounts); dequantize() materializes a transient float copy for
+    compute and the caller drops it.
+    """
+
+    packed: torch.Tensor
+    scales: torch.Tensor
+    minimums: torch.Tensor
+    bits: int
+    group_size: int
+    in_features: int
+
+    @property
+    def nbytes(self):
+        return sum(
+            t.nelement() * t.element_size()
+            for t in (self.packed, self.scales, self.minimums)
+        )
+
+    def dequantize(self, dtype=torch.float32):
+        return dequantize_packed(
+            self.packed, self.scales, self.minimums, self.bits,
+            self.group_size, self.in_features, dtype,
+        )
+
+
+def quantize_to_weight(tensor, bits, group_size=DEFAULT_GROUP_SIZE):
+    packed, scales, minimums = quantize_weight(tensor, bits, group_size)
+    return QuantizedWeight(
+        packed, scales, minimums, bits, group_size, tensor.shape[1]
+    )
 
 
 class QuantizedLinear(nn.Module):
@@ -205,27 +263,10 @@ class QuantizedLinear(nn.Module):
 
     def dequantize(self, dtype: torch.dtype = torch.float32) -> torch.Tensor:
         """Reconstruct the float weight. Transient: caller owns it."""
-        packed = self.weight_packed
-        if self.bits == 4:
-            # Per-row packing: low nibble is the even column, high
-            # nibble the odd column of the same row.
-            q = torch.stack([packed & 0xF, (packed >> 4) & 0xF], dim=-1)
-            q = q.reshape(self.out_features, -1)[:, : self.in_features]
-        else:
-            q = packed
-        n_groups = self.weight_scales.shape[1]
-        padded_in = n_groups * self.group_size
-        if padded_in != self.in_features:
-            q = F.pad(q, (0, padded_in - self.in_features))
-        grouped = q.reshape(self.out_features, n_groups, self.group_size)
-        # Math in the requested dtype (bf16 for bf16 checkpoints):
-        # the stored scale/minimum are float16, so this loses nothing
-        # the storage kept, and avoids float32 transient copies.
-        weight = grouped.to(dtype)
-        weight.mul_(self.weight_scales.to(dtype).unsqueeze(-1))
-        weight.add_(self.weight_mins.to(dtype).unsqueeze(-1))
-        weight = weight.reshape(self.out_features, padded_in)[:, : self.in_features]
-        return weight.contiguous()
+        return dequantize_packed(
+            self.weight_packed, self.weight_scales, self.weight_mins,
+            self.bits, self.group_size, self.in_features, dtype,
+        )
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         dtype = x.dtype if x.is_floating_point() else torch.float32

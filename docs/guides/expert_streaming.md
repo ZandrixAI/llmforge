@@ -122,9 +122,40 @@ minimum viable budget in the message instead of OOM-killing later.
   not supported yet. Streamed dense layers are not in
   `model.parameters()`/`state_dict()` — they live on disk — so
   saving or fine-tuning a streamed model is not supported.
-- No quantized experts, no adapters, no `bits < 16`, no `offload=True`,
-  no tensor parallelism in combination with `memory_budget` — each is
-  an explicit error, not silently ignored.
+- Quantized experts: `bits=4`/`bits=8` with `memory_budget` stores
+  MoE experts packed in the cache (group-wise affine, group 64);
+  the trunk stays at checkpoint dtype and dense qwen2/qwen3 layer
+  streaming rejects `bits < 16` clearly. No adapters, no
+  `offload=True`, no tensor parallelism in combination with
+  `memory_budget` — each is an explicit error, not silently ignored.
+
+## Quantized streamed experts
+
+```python
+engine = InferenceEngine(
+    "ibm-granite/granite-3.1-1b-a400m-instruct",
+    device="cpu", memory_budget=2.0, bits=4,
+)
+```
+
+Experts are quantized on fetch and cached packed, so the budget
+holds more of them; each routed expert is dequantized transiently
+for compute (no fused kernel yet). Disk reads are still full-size —
+quantization happens after the read — so this trades cache RAM and
+evictions, not disk traffic on a miss. Measured 2026-12-16 on the
+benchmark VM, Granite, `memory_budget=2.0`, greedy 64 tokens:
+
+| bits | per expert | all experts | cache hit | bytes read | time |
+|-----:|-----------:|------------:|----------:|-----------:|-----:|
+| 16 | 3.00 MiB | 2.25 GiB | 79.0% | 8.55 GB | 141.7 s |
+| 8 | 1.59 MiB | 1.20 GiB | 94.4% | 2.29 GB | 103.5 s |
+| 4 | 0.84 MiB | 0.63 GiB | 56.5%* | 1.97 GB | 44.2 s* |
+
+*4-bit stopped early at EOS on this prompt, so its time/hit rate
+cover fewer tokens. Output is lossy vs bits=16 (8-bit stayed
+coherent and correct on this prompt; 4-bit answered "Paris." then
+stopped) — the streamed-vs-resident identity guarantee applies at
+the same bits, not across quantization levels.
 - The checkpoint must be on local disk (it is downloaded as usual);
   streamed reads come from that file, so a fast SSD matters at small
   budgets.

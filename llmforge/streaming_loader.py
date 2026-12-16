@@ -152,6 +152,26 @@ def _set_thread_device(device):
         torch.cuda.set_device(device)
 
 
+def _quantized_matrix_bytes(out_features, in_features, bits, group_size):
+    packed = out_features * (
+        math.ceil(in_features / 2) if bits == 4 else in_features
+    )
+    scales_mins = out_features * math.ceil(in_features / group_size) * 4
+    return packed + scales_mins
+
+
+def _maybe_quantize(tensor, bits, group_size, device):
+    if bits == 16:
+        return _place(tensor, device)
+    from .quant_module import QuantizedWeight, quantize_to_weight
+
+    q = quantize_to_weight(tensor, bits, group_size)
+    return QuantizedWeight(
+        _place(q.packed, device), _place(q.scales, device),
+        _place(q.minimums, device), q.bits, q.group_size, q.in_features,
+    )
+
+
 def _numel(shape):
     count = 1
     for dim in shape:
@@ -253,17 +273,21 @@ class _GraniteLayout:
         return disk, params
 
     def make_provider(self, store, cache, args, layer,
-                      per_expert_resident, per_expert_disk, dtype, device):
+                      per_expert_resident, per_expert_disk, dtype, device,
+                      bits=16, group_size=64):
         in_key, out_key = self._keys(layer)
         intermediate = args.intermediate_size
 
         def provider(expert_id, count=True):
             def loader():
                 fused = store.get_slice(in_key, expert_id).to(dtype)
-                gate = _place(fused[:intermediate], device)
-                up = _place(fused[intermediate:], device)
-                down = _place(
-                    store.get_slice(out_key, expert_id).to(dtype), device
+                gate = _maybe_quantize(
+                    fused[:intermediate], bits, group_size, device)
+                up = _maybe_quantize(
+                    fused[intermediate:], bits, group_size, device)
+                down = _maybe_quantize(
+                    store.get_slice(out_key, expert_id).to(dtype),
+                    bits, group_size, device,
                 )
                 return (gate, up, down), per_expert_resident, per_expert_disk
 
@@ -338,12 +362,14 @@ class _OlmoeLayout:
         return disk, params
 
     def make_provider(self, store, cache, args, layer,
-                      per_expert_resident, per_expert_disk, dtype, device):
+                      per_expert_resident, per_expert_disk, dtype, device,
+                      bits=16, group_size=64):
         def provider(expert_id, count=True):
             def loader():
                 gate_key, up_key, down_key = self._keys(layer, expert_id)
                 weights = tuple(
-                    _place(store.get(key).to(dtype), device)
+                    _maybe_quantize(store.get(key).to(dtype), bits,
+                                    group_size, device)
                     for key in (gate_key, up_key, down_key)
                 )
                 return weights, per_expert_resident, per_expert_disk
@@ -393,7 +419,7 @@ def _storage_dtype(store):
     return max(by_bytes, key=by_bytes.get)
 
 
-def _sizing(store, args, layout, expert_keys, dtype):
+def _sizing(store, args, layout, expert_keys, dtype, bits=16, group_size=64):
     """Trunk/expert byte counts at the checkpoint's storage dtype."""
     element_size = torch.empty((), dtype=dtype).element_size()
     trunk_bytes = 0
@@ -411,9 +437,20 @@ def _sizing(store, args, layout, expert_keys, dtype):
         else:
             trunk_bytes += store.stored_bytes(name)
     per_expert_disk, expert_params = layout.per_expert(store, args)
-    # The cache holds experts in the storage dtype, so resident bytes
-    # equal disk bytes for a uniform-dtype checkpoint.
-    per_expert_resident = expert_params * element_size
+    if bits == 16:
+        # The cache holds experts in the storage dtype, so resident
+        # bytes equal disk bytes for a uniform-dtype checkpoint.
+        per_expert_resident = expert_params * element_size
+    else:
+        # Cache holds packed experts + scales/minimums; the trunk
+        # stays at checkpoint dtype. Disk reads are still full-size
+        # (quantization happens on fetch), so bytes_read accounting
+        # keeps using per_expert_disk.
+        hidden, intermediate = args.hidden_size, args.intermediate_size
+        per_expert_resident = (
+            2 * _quantized_matrix_bytes(intermediate, hidden, bits, group_size)
+            + _quantized_matrix_bytes(hidden, intermediate, bits, group_size)
+        )
     total_expert_resident = (
         per_expert_resident * layout.num_experts(args) * args.num_hidden_layers
     )
@@ -713,7 +750,8 @@ def _load_dense_streaming_model(model_path, config, model_type, budget_bytes,
 
 
 def load_streaming_model(model_path, memory_budget, expert_cache=None,
-                         model_config=None, device=None):
+                         model_config=None, device=None, bits=16,
+                         group_size=64):
     """Load a supported MoE model with streamed experts from a local dir.
 
     Returns ``(model, config)``; the model carries ``streaming_info``
@@ -723,6 +761,10 @@ def load_streaming_model(model_path, memory_budget, expert_cache=None,
     from .utils import _get_classes, load_config
 
     budget_bytes, cache_bytes = validate_budgets(memory_budget, expert_cache)
+    from .quant_module import validate_bits, validate_group_size
+
+    validate_bits(bits)
+    validate_group_size(group_size)
     device_name, device = resolve_streaming_device(device)
     model_path = Path(model_path)
     config = load_config(model_path)
@@ -744,6 +786,14 @@ def load_streaming_model(model_path, memory_budget, expert_cache=None,
             "memory_budget for the resident path."
         )
     if model_type in DENSE_MODEL_TYPES:
+        if bits < 16:
+            raise ValueError(
+                "memory_budget streaming with bits < 16 quantizes MoE "
+                "experts (granitemoe/olmoe); dense qwen2/qwen3 layer "
+                "streaming does not support bits < 16 yet. Use bits=16 "
+                "for dense streaming, or load without memory_budget "
+                "for quantized dense layers."
+            )
         return _load_dense_streaming_model(
             model_path, config, model_type, budget_bytes, cache_bytes,
             memory_budget, device_name, device,
@@ -757,7 +807,7 @@ def load_streaming_model(model_path, memory_budget, expert_cache=None,
     expert_keys = layout.expert_keys(args)
     dtype = _storage_dtype(store)
     trunk_bytes, per_expert_disk, per_expert_resident, total_expert = _sizing(
-        store, args, layout, expert_keys, dtype
+        store, args, layout, expert_keys, dtype, bits, group_size
     )
     cache_bytes = _plan_cache(
         budget_bytes, cache_bytes, trunk_bytes, per_expert_resident, total_expert
@@ -767,7 +817,7 @@ def load_streaming_model(model_path, memory_budget, expert_cache=None,
     def provider_for_layer(layer):
         return layout.make_provider(
             store, cache, args, layer, per_expert_resident,
-            per_expert_disk, dtype, device,
+            per_expert_disk, dtype, device, bits, group_size,
         )
 
     previous_dtype = torch.get_default_dtype()
@@ -822,11 +872,15 @@ def load_streaming_model(model_path, memory_budget, expert_cache=None,
         "total_expert_bytes": total_expert,
         "per_expert_bytes": per_expert_resident,
         "dtype": str(dtype).removeprefix("torch."),
+        "bits": bits,
+        "group_size": group_size if bits < 16 else None,
         "total_expert_params": (
-            total_expert // torch.empty((), dtype=dtype).element_size()
+            layout.per_expert(store, args)[1]
+            * layout.num_experts(args) * args.num_hidden_layers
         ),
         "total_streamed_params": (
-            total_expert // torch.empty((), dtype=dtype).element_size()
+            layout.per_expert(store, args)[1]
+            * layout.num_experts(args) * args.num_hidden_layers
         ),
         "budget_covers": (
             f"trunk weights + expert cache + KV/activation reserve "
@@ -848,7 +902,7 @@ def load_streaming_model(model_path, memory_budget, expert_cache=None,
 def load_streaming(path_or_hf_repo, memory_budget, expert_cache=None,
                    tokenizer_config=None, model_config=None,
                    adapter_path=None, return_config=False, revision=None,
-                   device=None):
+                   device=None, bits=16, group_size=64):
     """Streaming counterpart of ``utils.load``; same return shape."""
     # Validate before any download, including device availability.
     validate_budgets(memory_budget, expert_cache)
@@ -868,7 +922,8 @@ def load_streaming(path_or_hf_repo, memory_budget, expert_cache=None,
     model_path = _download(path_or_hf_repo, revision=revision)
     model, config = load_streaming_model(
         model_path, memory_budget, expert_cache=expert_cache,
-        model_config=model_config, device=device,
+        model_config=model_config, device=device, bits=bits,
+        group_size=group_size,
     )
     tokenizer = load_tokenizer(
         model_path, tokenizer_config, eos_token_ids=config.get("eos_token_id")

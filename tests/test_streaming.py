@@ -616,7 +616,6 @@ class TestDispatch(unittest.TestCase):
         from llmforge.base_engine import BaseEngine
 
         for kwargs in (
-            {"bits": 4},
             {"offload": True},
             {"tensor_parallel": True},
         ):
