@@ -619,13 +619,173 @@ class TestDispatch(unittest.TestCase):
             {"bits": 4},
             {"offload": True},
             {"tensor_parallel": True},
-            {"device": "cuda"},
         ):
             with self.assertRaises((ValueError, RuntimeError), msg=str(kwargs)):
                 BaseEngine(
-                    "some/model", memory_budget=8.0, device=kwargs.pop("device", "cpu"),
-                    **kwargs,
+                    "some/model", memory_budget=8.0, device="cpu", **kwargs
                 )
+
+
+
+@unittest.skipUnless(HAS_TORCH, "requires torch")
+class TestDeviceStreaming(unittest.TestCase):
+    """device= chooses where calculation happens and where streamed
+    weights are cached. This VM has no GPU/MPS/TPU, so placement is
+    proven with a fake device (torch "meta") driven through the real
+    loader, and unavailable-device errors are exercised for real.
+    CUDA/MPS/TPU runtime behavior stays unverified on hardware."""
+
+    def test_resolve_cpu_and_unknown(self):
+        import torch
+
+        from llmforge.streaming_loader import resolve_streaming_device
+
+        self.assertEqual(resolve_streaming_device(None), ("cpu", torch.device("cpu")))
+        self.assertEqual(
+            resolve_streaming_device("cpu"), ("cpu", torch.device("cpu"))
+        )
+        with self.assertRaises(ValueError):
+            resolve_streaming_device("gpu")
+        with self.assertRaises(TypeError):
+            resolve_streaming_device(0)
+
+    def test_unavailable_devices_error_no_fallback(self):
+        import torch
+
+        from llmforge.streaming_loader import resolve_streaming_device
+
+        if not torch.cuda.is_available():
+            with self.assertRaises(RuntimeError) as ctx:
+                resolve_streaming_device("cuda")
+            self.assertIn("refusing to fall back", str(ctx.exception))
+        if not (hasattr(torch.backends, "mps") and torch.backends.mps.is_available()):
+            with self.assertRaises(RuntimeError) as ctx:
+                resolve_streaming_device("mps")
+            self.assertIn("refusing to fall back", str(ctx.exception))
+        if importlib.util.find_spec("torch_xla") is None:
+            with self.assertRaises(RuntimeError) as ctx:
+                resolve_streaming_device("tpu")
+            self.assertIn("refusing to fall back", str(ctx.exception))
+
+    def test_engine_cuda_unavailable_errors_before_download(self):
+        import torch
+
+        if torch.cuda.is_available():
+            self.skipTest("CUDA present; error path not exercisable")
+        from llmforge import utils
+        from llmforge.base_engine import BaseEngine
+
+        with mock.patch.object(utils, "_download") as download:
+            with self.assertRaises(RuntimeError):
+                BaseEngine("some/model", device="cuda", memory_budget=8.0)
+            with self.assertRaises(RuntimeError):
+                utils.load("some/model", memory_budget=8.0, device="cuda")
+        download.assert_not_called()
+
+    def test_place_moves_tensor_to_requested_device(self):
+        import torch
+
+        from llmforge.streaming_loader import _place
+
+        cpu = torch.ones(3)
+        self.assertIs(_place(cpu, torch.device("cpu")), cpu)  # identity
+        placed = _place(cpu, torch.device("meta"))
+        self.assertEqual(placed.device.type, "meta")
+
+    def test_fake_device_placement_expert_and_dense(self):
+        # Drive the real loader with resolve patched to a fake device:
+        # trunk params and cached streamed weights must land on it,
+        # and stats must report the device/cache location truthfully.
+        import torch
+
+        from llmforge import streaming_loader
+
+        fake = ("cuda", torch.device("meta"))
+        with mock.patch.object(
+            streaming_loader, "resolve_streaming_device", return_value=fake
+        ):
+            with tempfile.TemporaryDirectory() as tmp:
+                _tiny_granite_checkpoint(tmp)
+                model, _ = streaming_loader.load_streaming_model(
+                    tmp, memory_budget=8.0, device="cuda"
+                )
+                trunk = [p for _, p in model.named_parameters()]
+                self.assertTrue(trunk)
+                self.assertTrue(all(p.device.type == "meta" for p in trunk))
+                provider = (
+                    model.model.layers[0].block_sparse_moe.switch_mlp
+                    .expert_provider
+                )
+                gate, up, down = provider(0)
+                self.assertTrue(
+                    all(t.device.type == "meta" for t in (gate, up, down))
+                )
+                stats = model.streaming_stats()
+                self.assertEqual(stats["device"], "cuda")
+                self.assertEqual(stats["cache_location"], "VRAM")
+                self.assertIn("VRAM", stats["budget_covers"])
+            with tempfile.TemporaryDirectory() as tmp:
+                _tiny_qwen_checkpoint(tmp, "qwen3")
+                model, _ = streaming_loader.load_streaming_model(
+                    tmp, memory_budget=8.0, device="cuda"
+                )
+                trunk = [p for _, p in model.named_parameters()]
+                self.assertTrue(trunk)
+                self.assertTrue(all(p.device.type == "meta" for p in trunk))
+                weights = model.model.layers[0]._provider()
+                self.assertTrue(weights)
+                self.assertTrue(
+                    all(t.device.type == "meta" for t in weights.values())
+                )
+                stats = model.streaming_stats()
+                self.assertEqual(stats["device"], "cuda")
+                self.assertEqual(stats["cache_location"], "VRAM")
+
+    def test_cpu_stats_report_system_ram(self):
+        from llmforge.streaming_loader import load_streaming_model
+
+        with tempfile.TemporaryDirectory() as tmp:
+            _tiny_qwen_checkpoint(tmp, "qwen3")
+            model, _ = load_streaming_model(tmp, memory_budget=8.0)
+            stats = model.streaming_stats()
+            self.assertEqual(stats["device"], "cpu")
+            self.assertEqual(stats["cache_location"], "system RAM")
+
+    def test_cache_loads_run_in_parallel_and_dedup(self):
+        import threading
+        import time
+
+        from llmforge.expert_cache import ExpertCache
+
+        cache = ExpertCache(max_bytes=10**9)
+        calls = []
+        lock = threading.Lock()
+
+        def loader_for(name):
+            def load():
+                with lock:
+                    calls.append(name)
+                time.sleep(0.2)
+                return name, 10, 10
+
+            return load
+
+        start = time.time()
+        threads = [
+            threading.Thread(
+                target=lambda n=n: cache.get(n, loader_for(n))
+            )
+            for n in ("a", "b", "c", "a")  # duplicate "a" must dedup
+        ]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        elapsed = time.time() - start
+        self.assertLess(elapsed, 0.5)  # parallel, not 3 x 0.2 serial
+        self.assertEqual(sorted(calls), ["a", "b", "c"])
+        stats = cache.stats()
+        self.assertEqual(stats["hits"] + stats["misses"], stats["fetches"])
 
 
 if __name__ == "__main__":

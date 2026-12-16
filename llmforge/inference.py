@@ -8,7 +8,7 @@ from typing import List
 import torch
 import torch.nn.functional as F
 
-from llmforge.base_engine import BaseEngine
+from llmforge.base_engine import BaseEngine, _torch_device
 from llmforge.generate import generate_step
 from llmforge.models.cache import make_prompt_cache
 from llmforge.sample_utils import make_sampler
@@ -42,7 +42,7 @@ class InferenceEngine(BaseEngine):
         """
         if max_tokens <= 0:
             return []
-        prompt = torch.tensor(input_ids, device=self.device)
+        prompt = torch.tensor(input_ids, device=_torch_device(self.device))
         # temperature <= 0 stays greedy: generate_step's default sampler
         # is argmax. Above 0, use the same sampler the CLI/server use.
         sampler = make_sampler(temp=temperature) if temperature > 0 else None

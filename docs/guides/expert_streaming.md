@@ -51,12 +51,44 @@ print(engine.streaming_stats())  # mode: "dense-layer"
 
 When the layer cache can hold at least two layers, the next layer is
 prefetched on a background thread while the current one computes.
+For MoE models the routed expert set of a layer is fetched in
+parallel once the router has chosen it (routing is not known a layer
+ahead), when the cache can hold the whole set at once.
+
+## Device: where calculation and the cache live
+
+`device` chooses both, exactly as on the resident path:
+
+```python
+engine = InferenceEngine(model, device="cpu", memory_budget=8.0)   # 8 GB system RAM
+engine = InferenceEngine(model, device="cuda", memory_budget=8.0)  # 8 GB VRAM
+engine = InferenceEngine(model, device="mps", memory_budget=8.0)   # 8 GB unified memory
+engine = InferenceEngine(model, device="tpu", memory_budget=8.0)   # 8 GB TPU HBM
+```
+
+The budget is GB of that device's memory. The trunk is resident on
+the device, the KV cache is created on the device, and streamed
+layers/experts travel disk -> a small staging buffer in RAM (pinned
+memory for CUDA, so the copy runs at full bus speed) -> the LRU
+cache on the device; eviction frees device memory. Prefetch copies
+into device memory while the current layer computes. Asking for a
+device that is not present is a clear error, never a fallback to
+CPU. `streaming_stats()` reports `device` and `cache_location`
+(`system RAM` / `VRAM` / `MPS unified memory` / `TPU HBM`).
+
+Honest status: the placement code is generic over the torch device
+and is unit-tested with a fake device plus real unavailable-device
+errors, and CPU streaming is verified end to end (numbers below).
+CUDA/MPS/TPU streaming has **not** been run on real hardware yet —
+no such device was available where this was developed — so treat
+those paths as implemented but unverified until someone runs them
+on a GPU/Apple Silicon/TPU and reports back.
 
 The CLI takes the same numbers:
 
 ```bash
 llmforge generate --model ibm-granite/granite-3.1-1b-a400m-instruct \
-    --memory-budget 8.0 --prompt "The capital of France is"
+    --memory-budget 8.0 --device cpu --prompt "The capital of France is"
 ```
 
 ## What the budget covers
@@ -81,7 +113,7 @@ minimum viable budget in the message instead of OOM-killing later.
   layout code and synthetic tests in place, real-model streamed run
   not yet verified) and dense Qwen (`qwen2`/`qwen3`, whole layers
   streamed; verified on Qwen3-0.6B, qwen2 synthetic-tested)
-  checkpoints only, CPU only, inference only. Other families raise a
+  checkpoints only, inference only. Other families raise a
   clear error rather than silently falling back to the resident
   path, as does a checkpoint whose tensors do not match its family's
   layout. OLMoE checkpoints with expert biases (`mlp_bias=True`) are
@@ -132,8 +164,8 @@ and casting each weight into a float32 buffer before the matmul was
 slower than plain float32, so native bf16 won on both RAM and
 speed. On a CPU without bf16 acceleration, or with an fp16
 checkpoint (fp16 CPU matmul is slow here), expect the RAM saving
-without the speed; CUDA/MPS handle both dtypes natively but are not
-verified for streaming yet.
+without the speed; CUDA/MPS handle both dtypes natively but
+streaming there is not verified on hardware yet (see above).
 
 The tradeoff is plain: a small cache trades RAM for disk reads and
 time. At `expert_cache=0.25` the cache holds 85 of the 768 experts,

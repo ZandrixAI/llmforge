@@ -5,8 +5,8 @@ the model name. The existing resident path in ``utils.load_model`` is
 not changed and stays the default; this module shares only small
 helpers (download, config, tokenizer, model-class lookup) with it.
 
-Supported families, each with an explicit layout mapping below, on
-CPU: Granite MoE (``granitemoe``, fused stacked
+Supported families, each with an explicit layout mapping below:
+Granite MoE (``granitemoe``, fused stacked
 ``input_linear``/``output_linear`` experts) and OLMoE (``olmoe``,
 separate ``gate_proj``/``up_proj``/``down_proj`` per expert) stream
 routed experts; dense Qwen (``qwen2``/``qwen3``) streams whole
@@ -18,6 +18,16 @@ streamed weights stay in the checkpoint on disk and are fetched per
 token through a byte-budgeted LRU cache that holds them in that
 same dtype, so budget accounting is in stored-dtype bytes. Anything
 else is a clear error, never a silent fallback to the resident path.
+
+``device`` chooses where calculation happens and where the streamed
+weights are cached, the same way it does on the resident path:
+``device="cpu"`` (the default) caches in system RAM under the
+budget; ``device="cuda"``/``"mps"``/``"tpu"`` makes the budget GB
+of device memory (VRAM / MPS unified memory / TPU HBM) — the trunk
+is resident on the device and layers/experts stream disk -> a small
+staging buffer in RAM (pinned for CUDA) -> the LRU cache on the
+device, evicting from device memory. An unavailable device is a
+clear error, never a fallback to CPU.
 
 Dense layer streaming re-reads every layer on every token once the
 cache can no longer hold them all: unlike MoE experts, every dense
@@ -47,6 +57,101 @@ SUPPORTED_MODEL_TYPES = ("granitemoe", "olmoe", "qwen2", "qwen3")
 DENSE_MODEL_TYPES = ("qwen2", "qwen3")
 
 
+# llmforge device name -> where its memory lives, for stats/docs.
+_DEVICE_MEMORY = {
+    "cpu": "system RAM",
+    "cuda": "VRAM",
+    "mps": "MPS unified memory",
+    "tpu": "TPU HBM",
+}
+
+
+def resolve_streaming_device(device=None):
+    """Resolve an llmforge device name to ``(name, torch.device)``.
+
+    Accepts the resident path's names (``cpu``/``cuda``/``mps``/
+    ``tpu``, plus ``cuda:N`` and the ``xla`` alias for TPU) and
+    ``None`` for CPU. Availability is checked here, before any
+    download: asking for a device that is not present is a clear
+    error, never a silent fallback to CPU.
+    """
+    if device is None:
+        return "cpu", torch.device("cpu")
+    if isinstance(device, torch.device):
+        device = str(device)
+    if not isinstance(device, str):
+        raise TypeError(
+            f"device must be a string like 'cpu', 'cuda', 'mps' or "
+            f"'tpu'; got {device!r}."
+        )
+    name = device.lower().strip()
+    if name == "cpu":
+        return "cpu", torch.device("cpu")
+    if name == "cuda" or name.startswith("cuda:"):
+        if not torch.cuda.is_available():
+            raise RuntimeError(
+                "memory_budget streaming: device='cuda' was requested "
+                "but CUDA is not available on this machine; refusing "
+                "to fall back to CPU. Use device='cpu'."
+            )
+        index = int(name.split(":", 1)[1]) if ":" in name else torch.cuda.current_device()
+        if not 0 <= index < torch.cuda.device_count():
+            raise RuntimeError(
+                f"memory_budget streaming: device={name!r} but only "
+                f"{torch.cuda.device_count()} CUDA device(s) present."
+            )
+        return "cuda", torch.device("cuda", index)
+    if name == "mps":
+        if not (hasattr(torch.backends, "mps") and torch.backends.mps.is_available()):
+            raise RuntimeError(
+                "memory_budget streaming: device='mps' was requested "
+                "but MPS is not available on this machine; refusing "
+                "to fall back to CPU. Use device='cpu'."
+            )
+        return "mps", torch.device("mps")
+    if name in ("tpu", "xla"):
+        try:
+            import torch_xla.core.xla_model as xm
+        except ImportError:
+            raise RuntimeError(
+                "memory_budget streaming: device='tpu' was requested "
+                "but torch_xla is not installed; refusing to fall "
+                "back to CPU. Install torch_xla or use device='cpu'."
+            ) from None
+        return "tpu", xm.xla_device()
+    raise ValueError(
+        f"memory_budget streaming: unknown device {device!r}. "
+        "Choose from: cpu, cuda, mps, tpu."
+    )
+
+
+def _place(tensor, device):
+    """Move a staged tensor into the cache's memory.
+
+    CPU is the identity (the original path, byte for byte). For CUDA
+    the staging tensor is pinned first so the host-to-device copy
+    runs at full bus speed; the copy itself is synchronous, so a
+    prefetched entry is fully resident on the device before the
+    cache hands it out — no stream races with the compute thread.
+    MPS/TPU take a plain copy (unified memory / HBM staging is the
+    runtime's job there).
+    """
+    if device.type == "cpu" or tensor.device == device:
+        return tensor
+    if device.type == "cuda" and tensor.device.type == "cpu":
+        try:
+            tensor = tensor.pin_memory()
+        except RuntimeError:
+            pass  # pinned allocation is an optimization, not required
+    return tensor.to(device)
+
+
+def _set_thread_device(device):
+    """Bind a prefetch thread to the CUDA device it copies into."""
+    if device.type == "cuda":
+        torch.cuda.set_device(device)
+
+
 def _numel(shape):
     count = 1
     for dim in shape:
@@ -67,6 +172,47 @@ def _require(store, key, expected, layout):
             f"{store.shape(key)}, expected {expected}; unsupported "
             "checkpoint layout."
         )
+
+
+def _attach_expert_prefetch(provider, cache, per_expert_resident, device):
+    """Give a provider a parallel prefetch for one layer's routed set.
+
+    Routing is only known after the router runs, so experts cannot be
+    prefetched a layer ahead like dense layers; instead the routed
+    set for this layer is fetched in parallel (disk reads + device
+    copies overlap) before compute starts. Skipped when the cache
+    cannot hold the whole routed set at once — prefetching then would
+    evict experts before their turn and double the reads.
+    """
+
+    def prefetch_many(expert_ids):
+        # CPU keeps the original sequential on-demand fetch: parallel
+        # loader threads there only add allocator arenas to RSS,
+        # which is exactly what the budget is meant to bound. The
+        # overlap pays off when copies go to a device.
+        if device.type == "cpu":
+            return
+        ids = sorted({int(e) for e in expert_ids})
+        if len(ids) < 2 or len(ids) * per_expert_resident > cache.max_bytes:
+            return
+
+        def run(expert_id):
+            _set_thread_device(device)
+            try:
+                provider(expert_id, count=False)
+            except Exception:
+                pass  # the real fetch on the main thread re-raises
+
+        threads = [
+            threading.Thread(target=run, args=(e,), daemon=True) for e in ids
+        ]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+
+    provider.prefetch_many = prefetch_many
+    return provider
 
 
 class _GraniteLayout:
@@ -107,21 +253,25 @@ class _GraniteLayout:
         return disk, params
 
     def make_provider(self, store, cache, args, layer,
-                      per_expert_resident, per_expert_disk, dtype):
+                      per_expert_resident, per_expert_disk, dtype, device):
         in_key, out_key = self._keys(layer)
         intermediate = args.intermediate_size
 
-        def provider(expert_id):
+        def provider(expert_id, count=True):
             def loader():
                 fused = store.get_slice(in_key, expert_id).to(dtype)
-                gate = fused[:intermediate]
-                up = fused[intermediate:]
-                down = store.get_slice(out_key, expert_id).to(dtype)
+                gate = _place(fused[:intermediate], device)
+                up = _place(fused[intermediate:], device)
+                down = _place(
+                    store.get_slice(out_key, expert_id).to(dtype), device
+                )
                 return (gate, up, down), per_expert_resident, per_expert_disk
 
-            return cache.get((layer, expert_id), loader)
+            return cache.get((layer, expert_id), loader, count=count)
 
-        return provider
+        return _attach_expert_prefetch(
+            provider, cache, per_expert_resident, device
+        )
 
     @staticmethod
     def attach(model, args, provider_for_layer):
@@ -188,20 +338,21 @@ class _OlmoeLayout:
         return disk, params
 
     def make_provider(self, store, cache, args, layer,
-                      per_expert_resident, per_expert_disk, dtype):
-        def provider(expert_id):
+                      per_expert_resident, per_expert_disk, dtype, device):
+        def provider(expert_id, count=True):
             def loader():
                 gate_key, up_key, down_key = self._keys(layer, expert_id)
-                weights = (
-                    store.get(gate_key).to(dtype),
-                    store.get(up_key).to(dtype),
-                    store.get(down_key).to(dtype),
+                weights = tuple(
+                    _place(store.get(key).to(dtype), device)
+                    for key in (gate_key, up_key, down_key)
                 )
                 return weights, per_expert_resident, per_expert_disk
 
-            return cache.get((layer, expert_id), loader)
+            return cache.get((layer, expert_id), loader, count=count)
 
-        return provider
+        return _attach_expert_prefetch(
+            provider, cache, per_expert_resident, device
+        )
 
     @staticmethod
     def attach(model, args, provider_for_layer):
@@ -305,21 +456,29 @@ def _plan_cache(budget_bytes, cache_bytes, trunk_bytes, per_expert_resident,
     return min(cache_bytes, total_expert_resident)
 
 
-def _materialize_rope_buffers(model):
-    """Recompute RoPE freq buffers that meta construction left empty."""
+def _materialize_rope_buffers(model, device):
+    """Recompute RoPE freq buffers that meta construction left empty,
+    and move any real buffers onto the streaming device."""
     for module in model.modules():
         freqs = getattr(module, "_freqs", None)
         if isinstance(freqs, torch.Tensor) and freqs.device.type == "meta":
             dims, base = module.dims, module.base
-            module._freqs = 1.0 / (
-                base ** (torch.arange(0, dims, 2, dtype=torch.float32) / dims)
+            module._freqs = _place(
+                1.0 / (base ** (torch.arange(0, dims, 2, dtype=torch.float32) / dims)),
+                device,
             )
-    for name, buffer in model.named_buffers():
+    for name, buffer in list(model.named_buffers()):
+        if name.rpartition(".")[2] == "_freqs":
+            continue  # materialized above (may legitimately be meta in tests)
         if buffer.device.type == "meta":
             raise ValueError(
                 f"memory_budget streaming: buffer {name} has no checkpoint "
                 "value and cannot be materialized; unsupported model."
             )
+        if buffer.device != device:
+            parent_name, _, attr = name.rpartition(".")
+            parent = model.get_submodule(parent_name) if parent_name else model
+            setattr(parent, attr, _place(buffer, device))
 
 
 
@@ -373,7 +532,7 @@ class _StreamingDenseLayer(nn.Module):
 
 
 def _load_dense_streaming_model(model_path, config, model_type, budget_bytes,
-                                cache_bytes, memory_budget):
+                                cache_bytes, memory_budget, device_name, device):
     """Dense Qwen: trunk resident, transformer layers streamed.
 
     The expected checkpoint layout is derived from the model class
@@ -459,7 +618,7 @@ def _load_dense_streaming_model(model_path, config, model_type, budget_bytes,
     cache = ExpertCache(cache_bytes)
     # Prefetch only when the cache can hold the current and next layer
     # at once; with a one-layer cache the prefetched layer would evict
-    # the one still computing and quietly exceed the budget in RAM.
+    # the one still computing and quietly exceed the budget.
     prefetch_enabled = cache_bytes >= 2 * per_layer_bytes
 
     def provider_for_layer(layer):
@@ -472,7 +631,7 @@ def _load_dense_streaming_model(model_path, config, model_type, budget_bytes,
                 tensor = store.get(full)
                 if tensor.is_floating_point() and tensor.dtype != dtype:
                     tensor = tensor.to(dtype)
-                weights[relative] = tensor
+                weights[relative] = _place(tensor, device)
                 disk_bytes += store.stored_bytes(full)
             return weights, per_layer[layer], disk_bytes
 
@@ -487,6 +646,7 @@ def _load_dense_streaming_model(model_path, config, model_type, budget_bytes,
 
         def prefetch():
             def run():
+                _set_thread_device(device)
                 try:
                     nxt(count=False)
                 except Exception:
@@ -497,7 +657,7 @@ def _load_dense_streaming_model(model_path, config, model_type, budget_bytes,
         return prefetch
 
     for layer_idx, block in enumerate(list(model.model.layers)):
-        _materialize_rope_buffers(block)
+        _materialize_rope_buffers(block, device)
         model.model.layers[layer_idx] = _StreamingDenseLayer(
             block, providers[layer_idx], prefetch_for_layer(layer_idx)
         )
@@ -510,14 +670,19 @@ def _load_dense_streaming_model(model_path, config, model_type, budget_bytes,
                 tensor = tensor.to(dtype)
             parent_name, _, attr = name.rpartition(".")
             parent = model.get_submodule(parent_name) if parent_name else model
-            setattr(parent, attr, nn.Parameter(tensor, requires_grad=False))
+            setattr(
+                parent, attr,
+                nn.Parameter(_place(tensor, device), requires_grad=False),
+            )
             consumed.add(name)
-    _materialize_rope_buffers(model)
+    _materialize_rope_buffers(model, device)
 
     model.eval()
     info = {
         "streaming": True,
         "mode": "dense-layer",
+        "device": device_name,
+        "cache_location": _DEVICE_MEMORY[device_name],
         "model_type": model_type,
         "layer_layout": "dense-transformer-layers",
         "memory_budget_gb": float(memory_budget),
@@ -530,7 +695,10 @@ def _load_dense_streaming_model(model_path, config, model_type, budget_bytes,
         "prefetch": prefetch_enabled,
         "dtype": str(dtype).removeprefix("torch."),
         "total_streamed_params": total_layer_bytes // element_size,
-        "budget_covers": "trunk weights + layer cache + KV/activation reserve",
+        "budget_covers": (
+            f"trunk weights + layer cache + KV/activation reserve "
+            f"in {_DEVICE_MEMORY[device_name]}"
+        ),
         "budget_excludes": "torch/interpreter overhead",
     }
     model.streaming_info = info
@@ -545,7 +713,7 @@ def _load_dense_streaming_model(model_path, config, model_type, budget_bytes,
 
 
 def load_streaming_model(model_path, memory_budget, expert_cache=None,
-                         model_config=None):
+                         model_config=None, device=None):
     """Load a supported MoE model with streamed experts from a local dir.
 
     Returns ``(model, config)``; the model carries ``streaming_info``
@@ -555,6 +723,7 @@ def load_streaming_model(model_path, memory_budget, expert_cache=None,
     from .utils import _get_classes, load_config
 
     budget_bytes, cache_bytes = validate_budgets(memory_budget, expert_cache)
+    device_name, device = resolve_streaming_device(device)
     model_path = Path(model_path)
     config = load_config(model_path)
     if model_config:
@@ -577,7 +746,7 @@ def load_streaming_model(model_path, memory_budget, expert_cache=None,
     if model_type in DENSE_MODEL_TYPES:
         return _load_dense_streaming_model(
             model_path, config, model_type, budget_bytes, cache_bytes,
-            memory_budget,
+            memory_budget, device_name, device,
         )
 
     model_class, model_args_class = _get_classes(config=config)
@@ -598,7 +767,7 @@ def load_streaming_model(model_path, memory_budget, expert_cache=None,
     def provider_for_layer(layer):
         return layout.make_provider(
             store, cache, args, layer, per_expert_resident,
-            per_expert_disk, dtype,
+            per_expert_disk, dtype, device,
         )
 
     previous_dtype = torch.get_default_dtype()
@@ -625,9 +794,12 @@ def load_streaming_model(model_path, memory_budget, expert_cache=None,
             # Parameter object on its parent module instead.
             parent_name, _, attr = name.rpartition(".")
             parent = model.get_submodule(parent_name) if parent_name else model
-            setattr(parent, attr, nn.Parameter(tensor, requires_grad=False))
+            setattr(
+                parent, attr,
+                nn.Parameter(_place(tensor, device), requires_grad=False),
+            )
             consumed.add(name)
-    _materialize_rope_buffers(model)
+    _materialize_rope_buffers(model, device)
     leftover = set(store.keys()) - consumed - expert_keys - {"lm_head.weight"}
     if leftover:
         raise ValueError(
@@ -639,6 +811,8 @@ def load_streaming_model(model_path, memory_budget, expert_cache=None,
     info = {
         "streaming": True,
         "mode": "expert",
+        "device": device_name,
+        "cache_location": _DEVICE_MEMORY[device_name],
         "model_type": model_type,
         "expert_layout": layout.name,
         "memory_budget_gb": float(memory_budget),
@@ -654,7 +828,10 @@ def load_streaming_model(model_path, memory_budget, expert_cache=None,
         "total_streamed_params": (
             total_expert // torch.empty((), dtype=dtype).element_size()
         ),
-        "budget_covers": "trunk weights + expert cache + KV/activation reserve",
+        "budget_covers": (
+            f"trunk weights + expert cache + KV/activation reserve "
+            f"in {_DEVICE_MEMORY[device_name]}"
+        ),
         "budget_excludes": "torch/interpreter overhead",
     }
     model.streaming_info = info
@@ -670,10 +847,12 @@ def load_streaming_model(model_path, memory_budget, expert_cache=None,
 
 def load_streaming(path_or_hf_repo, memory_budget, expert_cache=None,
                    tokenizer_config=None, model_config=None,
-                   adapter_path=None, return_config=False, revision=None):
+                   adapter_path=None, return_config=False, revision=None,
+                   device=None):
     """Streaming counterpart of ``utils.load``; same return shape."""
-    # Validate before any download.
+    # Validate before any download, including device availability.
     validate_budgets(memory_budget, expert_cache)
+    resolve_streaming_device(device)
     if adapter_path is not None:
         raise ValueError(
             "memory_budget streaming does not support adapters yet; "
@@ -689,7 +868,7 @@ def load_streaming(path_or_hf_repo, memory_budget, expert_cache=None,
     model_path = _download(path_or_hf_repo, revision=revision)
     model, config = load_streaming_model(
         model_path, memory_budget, expert_cache=expert_cache,
-        model_config=model_config,
+        model_config=model_config, device=device,
     )
     tokenizer = load_tokenizer(
         model_path, tokenizer_config, eos_token_ids=config.get("eos_token_id")
