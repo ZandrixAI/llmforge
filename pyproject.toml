@@ -96,10 +96,10 @@ dev = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/ZandrixAI/llmforge"
-Documentation = "https://ZandrixAI.github.io/llmforge/"
-Repository = "https://github.com/ZandrixAI/llmforge"
-Issues = "https://github.com/ZandrixAI/llmforge/issues"
+Homepage = "https://github.com/ZandrixLabs/llmforge"
+Documentation = "https://ZandrixLabs.github.io/llmforge/"
+Repository = "https://github.com/ZandrixLabs/llmforge"
+Issues = "https://github.com/ZandrixLabs/llmforge/issues"
 
 [tool.setuptools.packages.find]
 where = ["."]
