@@ -164,13 +164,23 @@ class TestQuantizeModelAndValidation(unittest.TestCase):
             with self.assertRaises(ValueError):
                 InferenceEngine("nonexistent/model", device="cpu", bits=bad)
 
-    def test_streaming_rejects_bits_below_16(self):
+    def test_streaming_bits_below_16_reaches_loader(self):
+        # bits<16 with memory_budget is quantized streamed experts
+        # now; it must get past combo validation (and fail on the
+        # nonexistent model, not on the combination).
+        from unittest import mock
+
         from llmforge.base_engine import BaseEngine
 
-        with self.assertRaises(ValueError):
-            BaseEngine(
-                "nonexistent/model", device="cpu", bits=4, memory_budget=8.0
-            )
+        with mock.patch(
+            "llmforge.utils.load", side_effect=RuntimeError("reached load")
+        ) as load:
+            with self.assertRaisesRegex(RuntimeError, "reached load"):
+                BaseEngine(
+                    "nonexistent/model", device="cpu", bits=4,
+                    memory_budget=8.0,
+                )
+        self.assertEqual(load.call_args.kwargs["bits"], 4)
 
     def test_bits16_is_full_precision_noop(self):
         import torch.nn as nn
