@@ -98,7 +98,7 @@ These cannot be done from code; a repo admin does them in Settings:
 - [ ] Grant the automation GitHub App permission to modify workflow
       files, then land the fixed CI workflows (the current ones are
       gated on `github.repository == 'llmforge/llmforge'` and never run
-      on `ZandrixAI/llmforge`).
+      on `ZandrixLabs/llmforge`).
 - [ ] Upload the social preview image (Settings → General → Social
       preview; 1280×640 PNG/JPG under 1 MB).
 - [ ] Add repository topics: llm, pytorch, inference,

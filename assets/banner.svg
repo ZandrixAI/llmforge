@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="320" viewBox="0 0 1280 320" role="img" aria-label="LLMForge by ZandrixAI">
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="320" viewBox="0 0 1280 320" role="img" aria-label="LLMForge by Zandrix">
   <defs>
     <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
       <stop offset="0" stop-color="#0b1020"/>
@@ -14,5 +14,5 @@
   <text x="80" y="140" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="84" font-weight="700" fill="#ffffff">LLM<tspan fill="#f59e0b">Forge</tspan></text>
   <text x="84" y="198" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="32" fill="#cbd5e1">Run LLMs on CPU, GPU, MPS and TPU — built on PyTorch</text>
   <text x="84" y="252" font-family="Consolas, Menlo, monospace" font-size="24" fill="#94a3b8">from llmforge import InferenceEngine</text>
-  <text x="1060" y="292" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="22" fill="#94a3b8">by ZandrixAI</text>
+  <text x="1060" y="292" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="22" fill="#94a3b8">by Zandrix</text>
 </svg>

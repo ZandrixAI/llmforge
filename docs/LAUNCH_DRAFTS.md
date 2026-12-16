@@ -38,7 +38,7 @@ something's wrong.
 
 Install: `pip install zandrix-llmforge` (the plain `llmforge` name on
 PyPI belongs to someone else). Repo:
-https://github.com/ZandrixAI/llmforge
+https://github.com/ZandrixLabs/llmforge
 
 It's early (0.2.x) and large-model paths aren't benchmarked yet.
 Feedback on the API and first-run experience would help a lot.
@@ -62,7 +62,7 @@ import. There's now a `llmforge doctor` command to check your setup,
 and a verified quickstart that runs a small model on CPU.
 
 `pip install zandrix-llmforge`, repo:
-https://github.com/ZandrixAI/llmforge
+https://github.com/ZandrixLabs/llmforge
 
 It's 0.2.x, so expect rough edges, especially around large models and
 quantization. If you try it, I'd love to hear where the first-run
@@ -79,7 +79,7 @@ LLMForge 0.2.1 is out: a PyTorch port of mlx-lm (credit to the MLX
 community) for running Hugging Face LLMs locally on CPU/CUDA/MPS,
 with a self-critique + refine loop on top.
 pip install zandrix-llmforge
-https://github.com/ZandrixAI/llmforge
+https://github.com/ZandrixLabs/llmforge
 
 Draft 2 (thread opener, if we want a thread):
 Spent the last few days auditing my own LLM inference package. Found

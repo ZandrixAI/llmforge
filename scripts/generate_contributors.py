@@ -9,7 +9,7 @@ import json
 import sys
 from datetime import datetime, timezone
 
-REPO = "ZandrixAI/llmforge"
+REPO = "ZandrixLabs/llmforge"
 OUTPUT_FILE = "docs/includes/contributors.md"
 
 # Fork date - only count contributors after this date (with timezone)
