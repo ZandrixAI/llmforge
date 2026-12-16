@@ -3,7 +3,7 @@
 LLMForge started as a clone of [mlx-lm](https://github.com/ml-explore/mlx-lm)
 and includes portions derived from it. Those portions remain under the
 mlx-lm license below. This notice does not change the LLMForge
-Commercial License in [LICENSE](LICENSE), which covers ZandrixAI's
+Commercial License in [LICENSE](LICENSE), which covers Zandrix's
 additions and the project as distributed.
 
 ## mlx-lm
