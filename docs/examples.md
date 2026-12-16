@@ -1,8 +1,8 @@
 # Examples
 
-End-to-end examples for common use cases.
+Copy-paste starting points. These all use Llama-3.2-1B-Instruct.
 
-## Basic Generation
+## Basic generation
 
 ```python
 from llmforge import InferenceEngine
@@ -12,7 +12,7 @@ result = engine.generate("Hello, how are you?", max_tokens=64)
 print(result)
 ```
 
-## Chat with System Prompt
+## Chat with a system prompt
 
 ```python
 from llmforge import InferenceEngine
@@ -28,7 +28,9 @@ response = engine.chat(messages, max_tokens=256)
 print(response)
 ```
 
-## RL Engine with Memory
+## RL engine with memory
+
+Ask it a few similar questions in a row and watch the memory hits. That's the point of this one:
 
 ```python
 from llmforge import RLEngine
@@ -45,7 +47,9 @@ stats = engine.get_stats()
 print(f"Memory hits: {stats['memory_hits']}")
 ```
 
-## Batch Generation
+## Several prompts in a loop
+
+Just a loop over `generate()`, one prompt at a time:
 
 ```python
 from llmforge import InferenceEngine
@@ -64,7 +68,9 @@ for prompt in prompts:
     print(f"A: {result}\n")
 ```
 
-## Streaming Generation
+## Streaming
+
+For token-by-token output you go a level down, to `load()` and `stream_generate()`:
 
 ```python
 from llmforge import load
@@ -87,7 +93,7 @@ for output in stream_generate(
     print(output.text, end="")
 ```
 
-## Custom Sampler
+## Custom sampler
 
 ```python
 from llmforge import InferenceEngine
@@ -104,3 +110,5 @@ sampler = make_sampler(
 # (see the streaming example above). InferenceEngine.generate() itself
 # only takes prompt, max_tokens, and temperature.
 ```
+
+That last comment is worth repeating in plain text: `InferenceEngine.generate()` doesn't take a sampler. If you want `top_p` or `top_k` control, you're in `stream_generate()` territory, like the streaming example above.

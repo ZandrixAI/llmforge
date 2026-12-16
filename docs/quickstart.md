@@ -1,21 +1,17 @@
 # Quick Start
 
-Get up and running with LLMForge in 5 minutes.
+Install it, run a generation, have a short chat.
 
-## Your First Generation
-
-### Step 1: Install LLMForge
+## Install
 
 ```bash
 pip install zandrix-llmforge
 llmforge doctor
 ```
 
-(The plain `llmforge` name on PyPI is a different package — always
-install `zandrix-llmforge`. `llmforge doctor` checks your environment
-and detected devices; add `--json` for a machine-readable report.)
+(The plain `llmforge` name on PyPI is a different package — always install `zandrix-llmforge`. `llmforge doctor` checks your environment and detected devices; add `--json` for a machine-readable report.)
 
-### Step 2: Run Inference
+## Generate something
 
 ```python
 from llmforge import InferenceEngine
@@ -28,7 +24,9 @@ response = engine.generate("Write a short poem about AI")
 print(response)
 ```
 
-### Step 3: Chat with the Model
+## Chat
+
+Same engine, but with messages instead of a raw prompt:
 
 ```python
 from llmforge import InferenceEngine
@@ -44,9 +42,9 @@ response = engine.chat(messages, max_tokens=128)
 print(response)
 ```
 
----
+## The RL engine
 
-## RL Engine with Self-Improvement
+`RLEngine` wraps the same generation with self-improvement strategies and a memory of past responses:
 
 ```python
 from llmforge import RLEngine
@@ -66,11 +64,11 @@ print(f"Total generations: {stats['generations']}")
 print(f"Memory hits: {stats['memory_hits']}")
 ```
 
----
+The [RL Engine guide](guides/rl_engine.md) explains what each strategy does.
 
-## Command Line Usage
+## From the command line
 
-### Chat Interface
+There's a chat REPL:
 
 ```bash
 llmforge chat --model Qwen/Qwen3-0.6B
@@ -82,11 +80,9 @@ Options (see `llmforge chat --help` for the full list):
 - `--system-prompt "You are helpful"` - System prompt
 - `--top-p`, `--seed`, `--adapter-path` - sampling / LoRA adapter
 
-In the REPL, `q` quits, `r` resets the conversation, `h` shows help.
-Always pass `--model`: the built-in default is an mlx-community 4-bit
-repo inherited from mlx-lm, not a model we recommend here.
+In the REPL, `q` quits, `r` resets the conversation, `h` shows help. Always pass `--model`: the built-in default is an mlx-community 4-bit repo inherited from mlx-lm, not a model we recommend here.
 
-### Generate from the command line
+And one-shot generation:
 
 ```bash
 llmforge generate --model Qwen/Qwen3-0.6B --prompt "Write a haiku"
@@ -94,12 +90,9 @@ llmforge generate --model Qwen/Qwen3-0.6B --prompt "Write a haiku"
 echo "Write a haiku" | llmforge generate --model Qwen/Qwen3-0.6B --prompt -
 ```
 
----
+## How much memory do models take?
 
-## Common Models
-
-Rough weight sizes only (params x bytes per weight) — actual memory
-use is higher, and large models are not benchmarked with LLMForge yet.
+Rough weight sizes only (params x bytes per weight) — actual memory use is higher, and large models are not benchmarked with LLMForge yet. Treat the 70B row as arithmetic, not a promise.
 
 | Model | Size | Memory (FP16) | Memory (INT4) |
 |-------|------|---------------|---------------|
@@ -109,11 +102,6 @@ use is higher, and large models are not benchmarked with LLMForge yet.
 | Llama-3.2-8B | 8B | 16GB | 4GB |
 | Llama-3.1-70B | 70B | 140GB | 35GB |
 
----
+## Where to go next
 
-## What's Next?
-
-- [Inference Guide](guides/inference.md) - Deep dive into text generation
-- [RL Engine](guides/rl_engine.md) - Self-improving AI responses
-- [Quantization](advanced/quantization.md) - Reduce memory usage
-- [Server](advanced/server.md) - Run as API server
+The [Inference Guide](guides/inference.md) covers generation in more depth, [Quantization](advanced/quantization.md) is how you fit a bigger model in less memory, and [Server](advanced/server.md) runs llmforge as an API server if you'd rather talk to it over HTTP.

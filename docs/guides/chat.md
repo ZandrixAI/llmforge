@@ -1,8 +1,8 @@
 # Chat API Guide
 
-The chat module provides an interactive chat interface and programmatic chat generation.
+Two ways to chat with a model: the `llmforge chat` REPL in your terminal, or programmatically if you're building something on top. Most people start with the REPL.
 
-## Command Line Interface
+## In the terminal
 
 ```bash
 # Basic chat
@@ -15,15 +15,13 @@ llmforge chat --model meta-llama/Llama-3.2-1B-Instruct \
     --system-prompt "You are a helpful assistant"
 ```
 
-## Chat Commands
+Always pass `--model`. The built-in default is an mlx-community 4-bit repo we inherited from mlx-lm, and it isn't a model we'd point you at.
 
-| Command | Description |
-|---------|-------------|
-| `q` | Exit chat |
-| `r` | Reset conversation |
-| `h` | Show help |
+Inside the REPL there are three commands: `q` exits, `r` resets the conversation, `h` shows help. That's the whole set.
 
-## Programmatic Chat
+## Programmatically
+
+If you want chat inside your own code, you drop down a level: load the model, apply the tokenizer's chat template to your messages, and stream the generation. It's more code than `InferenceEngine.chat()`, but you get the tokens as they're produced.
 
 ```python
 from llmforge import load
@@ -68,6 +66,8 @@ for response in stream_generate(
 ```
 
 ## Parameters
+
+These are the CLI flags and what they default to. Note `temperature` defaults to 0.0 here — greedy — which surprises people expecting the 0.7 from `InferenceEngine.generate()`. If the REPL feels repetitive, `--temp` is probably why.
 
 | Parameter | CLI Flag | Type | Default | Description |
 |-----------|---------|------|---------|-------------|

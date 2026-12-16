@@ -1,6 +1,9 @@
 # Utils API
 
-Utility functions for model loading and generation.
+The lower-level helpers, for when the engine classes don't fit what
+you're building. If you're writing your own generation loop, this is
+the page you want; if you're not, `InferenceEngine` will save you
+some plumbing.
 
 ## load()
 
@@ -18,9 +21,10 @@ model, tokenizer = load(
 )
 ```
 
-Load a model and tokenizer.
+Load a model and its tokenizer and hand both back. This is the path
+the engines use underneath, minus the engine.
 
-**Parameters:**
+Parameters:
 
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
@@ -28,7 +32,7 @@ Load a model and tokenizer.
 | `adapter_path` | str | None | LoRA adapter path |
 | `tokenizer_config` | dict | None | Tokenizer configuration |
 
-**Returns:** Tuple of (model, tokenizer)
+Returns: Tuple of (model, tokenizer)
 
 ## stream_generate()
 
@@ -46,7 +50,8 @@ for text in stream_generate(
     print(text.text, end="")
 ```
 
-Stream generated text token by token.
+Generate token by token instead of waiting for the whole response.
+Each item carries the new text in `.text`, as in the loop above.
 
 ## make_sampler()
 
@@ -64,7 +69,9 @@ sampler = make_sampler(
 )
 ```
 
-Create a sampler for generation.
+Build the sampler that `stream_generate` uses to pick tokens. The
+defaults are greedy-ish (`temp=0.0`); turn `temp` up if you want
+variety.
 
 ## make_prompt_cache()
 
@@ -77,7 +84,9 @@ prompt_cache = make_prompt_cache(
 )
 ```
 
-Create a prompt cache for efficient generation.
+Make the KV prompt cache for a model. Reusing one across calls is
+where the speed comes from — without it, every token re-reads the
+whole prefix.
 
 ## quantize_model()
 
@@ -90,11 +99,17 @@ quantized_model = quantize_model(
 )
 ```
 
-Quantize a model to reduce memory usage.
+Quantize a model you've already loaded. Note the catch: it's
+already in RAM at that point. If load-time memory is your problem,
+the engine `bits=` option is the better tool — see the quantization
+guide.
 
 ## Tensor parallelism
 
-There is no public `auto_tensor_parallel()` helper today.
-`BaseEngine` accepts `tensor_parallel=True` (the default) and tries to
-shard internally, falling back silently if that fails. Treat
-multi-device sharding as experimental and unbenchmarked.
+Short answer: there isn't a public `auto_tensor_parallel()` helper
+today, whatever older docs may have implied. `BaseEngine` accepts
+`tensor_parallel=True` (it's the default) and tries to shard
+internally, falling back silently if that fails. We haven't
+benchmarked multi-device sharding, so treat it as experimental. If
+you run it on real multi-GPU hardware, we'd genuinely like to hear
+how it went.

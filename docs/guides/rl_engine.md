@@ -1,14 +1,10 @@
 # RL Engine Guide
 
-The `RLEngine` extends `InferenceEngine` with self-improvement strategies and persistent memory.
+`RLEngine` extends `InferenceEngine` with self-improvement strategies and a persistent memory. The idea: instead of taking the first response the model gives you, generate, score it, and try again if it isn't good enough. Good responses get stored in SQLite so similar prompts can recall them later.
 
-## Key Features
+Whether that's worth it depends on your use case. It costs extra generations. For a lot of prompts plain `InferenceEngine` is fine, and we'd start there.
 
-- **Self-Improvement Strategies**: Best-of-N, refine, expand, consensus
-- **SQLite Memory**: Stores good responses for recall
-- **Quality Scoring**: Automatic quality assessment
-
-## Basic Usage
+## Basic usage
 
 ```python
 from llmforge import RLEngine
@@ -27,9 +23,9 @@ print(result)
 
 ## Strategies
 
-### Best-of-N
+There are four, plus `auto` if you don't want to pick.
 
-Generates multiple candidates and selects the best:
+Best-of-N generates multiple candidates and selects the best:
 
 ```python
 result = engine.generate(
@@ -39,9 +35,7 @@ result = engine.generate(
 )
 ```
 
-### Refine
-
-Generates, scores, and improves if needed:
+Refine generates, scores, and improves if needed:
 
 ```python
 result = engine.generate(
@@ -51,9 +45,7 @@ result = engine.generate(
 )
 ```
 
-### Expand
-
-Forces detailed, expanded responses:
+Expand forces detailed, expanded responses. Useful when the model keeps answering in one line and you wanted more than that:
 
 ```python
 result = engine.generate(
@@ -63,9 +55,7 @@ result = engine.generate(
 )
 ```
 
-### Consensus
-
-Generates multiple and picks via consensus:
+Consensus generates multiple and picks via consensus:
 
 ```python
 result = engine.generate(
@@ -75,9 +65,9 @@ result = engine.generate(
 )
 ```
 
-## Memory System
+## Memory
 
-The RL engine automatically stores good responses and recalls them:
+The engine stores good responses automatically, and later prompts that look similar can trigger a recall instead of a fresh generation:
 
 ```python
 # First generation is stored
@@ -88,7 +78,7 @@ result = engine.generate("Hi there", max_tokens=64)
 # Output: [Memory hit!] ...
 ```
 
-### Search Memory
+You can search what's in there yourself:
 
 ```python
 # Search for similar past responses
@@ -100,7 +90,7 @@ for mem in memories:
     print(f"Response: {mem['response'][:100]}...")
 ```
 
-### Get Stats
+And get counts:
 
 ```python
 stats = engine.get_stats()
@@ -108,7 +98,11 @@ print(f"Total generations: {stats['generations']}")
 print(f"Memory hits: {stats['memory_hits']}")
 ```
 
-## Custom Memory DB
+If the memory hits stay at zero, the strategies are doing all the work and the database is just growing. Worth checking now and then.
+
+## Custom memory DB
+
+By default the memory lives in a SQLite file; point `memory_db=` somewhere else if you want it kept apart per project, or just not in your working directory:
 
 ```python
 from llmforge import RLEngine
@@ -120,9 +114,9 @@ engine = RLEngine(
 )
 ```
 
-## Auto Strategy Selection
+## How `auto` picks
 
-When `strategy="auto"`, the engine chooses based on prompt:
+When `strategy="auto"`, the engine chooses based on the prompt. It's simple heuristics, not anything learned:
 
 | Prompt Type | Strategy |
 |------------|----------|
@@ -130,3 +124,5 @@ When `strategy="auto"`, the engine chooses based on prompt:
 | Contains "explain", "describe", "what is" | refine |
 | Contains "create", "write", "list", "make" | expand |
 | Default | refine |
+
+So "Explain gravity" gets refine, "Write a haiku" gets expand, and anything short gets expand whether it needed it or not. If that guessing annoys you, pass a strategy explicitly.

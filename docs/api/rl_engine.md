@@ -1,6 +1,9 @@
 # RLEngine API
 
-`RLEngine` extends `InferenceEngine` with self-improvement strategies and SQLite memory.
+`RLEngine` extends `InferenceEngine` with self-improvement
+strategies and a SQLite-backed memory of past generations. If you
+just want text out of a model, you don't need this class;
+`InferenceEngine` is simpler and there's less to go wrong.
 
 ## Class Definition
 
@@ -29,9 +32,11 @@ def generate(
 ) -> str
 ```
 
-Generate with RL self-improvement and memory.
+Generate, but with the strategy machinery and memory lookup in the
+loop. Which strategy runs is up to `strategy` below — `"auto"` lets
+the engine choose.
 
-**Parameters:**
+Parameters:
 
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
@@ -39,7 +44,7 @@ Generate with RL self-improvement and memory.
 | `max_tokens` | int | 128 | Maximum tokens to generate |
 | `strategy` | str | "auto" | Strategy: "auto", "best_of_n", "refine", "expand", "consensus" |
 
-**Returns:** Generated text string.
+Returns: Generated text string.
 
 ### get_stats()
 
@@ -47,9 +52,9 @@ Generate with RL self-improvement and memory.
 def get_stats(self) -> Dict
 ```
 
-Get generation statistics.
+How much work the engine has done so far. The shape is small: 
 
-**Returns:**
+Returns:
 ```python
 {
     "generations": 100,
@@ -67,16 +72,18 @@ def search_memory(
 ) -> List[Dict]
 ```
 
-Search memory for similar prompts.
+Look through stored generations for prompts similar to this one.
+Useful for checking what the memory actually contains before you
+wonder why a response looks familiar.
 
-**Parameters:**
+Parameters:
 
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
 | `prompt` | str | required | Search query |
 | `limit` | int | 3 | Maximum results |
 
-**Returns:**
+Returns:
 ```python
 [
     {
@@ -97,7 +104,7 @@ class QualityScorer:
     def score(self, text: str) -> float
 ```
 
-Score a response (0.0 - 1.0).
+Score a response from 0.0 to 1.0, higher being better.
 
 ### MemoryDB
 
@@ -110,4 +117,7 @@ class MemoryDB:
     def close(self)
 ```
 
-SQLite-based memory storage.
+The SQLite store behind the memory features. You normally don't
+touch this directly; `RLEngine` owns one. It's listed here because
+the database file (`llmforge_memory.db` by default) is the thing
+that appears in your working directory.

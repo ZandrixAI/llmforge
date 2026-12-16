@@ -1,6 +1,10 @@
 # BaseEngine API
 
-`BaseEngine` provides common functionality for model loading, device handling, quantization, and forward pass.
+`BaseEngine` is the shared base the other engines build on: model
+loading, device handling, quantization, and the forward pass all live
+here. Most people won't instantiate it directly — `InferenceEngine`
+is usually what you want — but the constructor arguments below are
+the ones the subclasses inherit, so this page is worth a skim anyway.
 
 ## Class Definition
 
@@ -48,7 +52,9 @@ def from_pretrained(
 ) -> "BaseEngine"
 ```
 
-Load any model with automatic quantization and offloading.
+Load a model with quantization and offloading decided for you. Note
+that the defaults here aren't the constructor's defaults, so check
+the signature above rather than assuming they match.
 
 ### streaming_stats()
 
@@ -56,8 +62,9 @@ Load any model with automatic quantization and offloading.
 def streaming_stats(self) -> dict
 ```
 
-Expert-streaming cache and budget stats. Only applies when the model
-was loaded with `memory_budget`.
+Cache and budget stats for a streamed model. Only meaningful if you
+loaded with `memory_budget` — that's the path that has a cache to
+report on. See the streaming guide for what the numbers mean.
 
 ### _forward()
 
@@ -68,8 +75,10 @@ def _forward(
 ) -> torch.Tensor
 ```
 
-Single-shot forward pass, no KV cache. Returns last-token logits.
-Generation uses `generate_step` with a real prompt cache instead.
+One forward pass, no KV cache, returns the last-token logits. It's
+the simple path, and it's mostly here for completeness: generation
+doesn't use it, it uses `generate_step` with a real prompt cache
+instead.
 
 ### _get_eos_ids()
 
@@ -77,7 +86,7 @@ Generation uses `generate_step` with a real prompt cache instead.
 def _get_eos_ids(self) -> set
 ```
 
-Get end-of-sequence token IDs.
+The end-of-sequence token IDs for this model, as a set.
 
 ## Module Functions
 
@@ -87,7 +96,8 @@ Get end-of-sequence token IDs.
 def available_devices() -> dict
 ```
 
-Return a dict of available devices with info:
+What devices this machine has, as a dict. Handy for a quick sanity
+check before you blame the model for running on CPU: 
 
 ```python
 {
@@ -103,7 +113,8 @@ Return a dict of available devices with info:
 def _detect_device() -> str
 ```
 
-Auto-detect best device: CUDA > TPU > MPS > CPU.
+Pick a device when the caller didn't specify one. The order we try
+is CUDA > TPU > MPS > CPU.
 
 ### _validate_device()
 
@@ -111,4 +122,6 @@ Auto-detect best device: CUDA > TPU > MPS > CPU.
 def _validate_device(device: str) -> str
 ```
 
-Validate and return device string.
+Check a device string the caller passed in and return it, or raise
+if we can't use it. We'd rather fail here than halfway through a
+load.

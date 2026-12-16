@@ -4,32 +4,19 @@ title: License
 
 # License
 
-LLMForge is licensed under the **LLMForge Commercial License** - a modified MIT license that allows commercial use, modification, and redistribution with proper attribution.
+llmforge is under the LLMForge Commercial License. In short: you can use
+it, modify it, and sell it, including commercially. Two conditions come
+with that. Keep the copyright notice in redistributions, and if you
+redistribute or sell it, include a prominent acknowledgment:
+"This product includes LLMForge technology by ZandrixAI". You also can't
+use the name "LLMForge" or "ZandrixAI" as part of your own product name,
+brand, or trademark.
 
-## Permissions
+Parts of the codebase are derived from
+[mlx-lm](https://github.com/ml-explore/mlx-lm) and stay under its MIT
+license; see `NOTICE.md` in the repository for that text.
 
-- ✅ **Use** - Use this software for personal or commercial purposes
-- ✅ **Modify** - Modify, adapt, and create derivative works
-- ✅ **Re-sell** - Re-sell or redistribute the software
-- ✅ **Private Use** - Use the software in proprietary projects
-
-## Conditions
-
-- ✅ **Attribution** - If you re-sell or distribute the software, you must include prominent acknowledgment to "LLMForge by ZandrixAI" in your product documentation, website, or distribution materials
-- ✅ **This License** - You must include this license file in your distribution
-
-## Restrictions
-
-- ❌ **No Brand Usage** - You may not use the name "LLMForge" or "ZandrixAI" as part of your own product name, brand, or trademark
-- ❌ **No Misrepresentation** - You may not claim that your derivative work is the original LLMForge
-
-## Example Attribution
-
-If you re-sell or redistribute LLMForge (modified or unmodified):
-
-> "This product includes LLMForge technology developed by ZandrixAI. LLMForge is licensed under the LLMForge Commercial License."
-
-## Full License Text
+The full license text:
 
 ```text
 LLMForge Commercial License
@@ -57,11 +44,3 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
-
-## Alternative: Apache 2.0
-
-If you need more permissive terms for internal/proprietary use, contact ZandrixAI for enterprise licensing options.
-
----
-
-*For questions about licensing, contact: licensing@zandrix.ai*
