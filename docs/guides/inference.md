@@ -182,3 +182,47 @@ except RuntimeError as e:
 - [RL Engine Guide](rl_engine.md) - Self-improving responses
 - [Chat API](chat.md) - Interactive chat interface
 - [Quantization](../advanced/quantization.md) - Memory optimization
+
+## Tool calling (both connection methods)
+
+Pass OpenAI-style function schemas to `chat()` and you get a
+structured `ChatResult` back instead of a string — the same call the
+HTTP server returns in `tool_calls`:
+
+```python
+from llmforge import InferenceEngine
+
+engine = InferenceEngine("Qwen/Qwen2.5-0.5B-Instruct", device="cpu")
+tools = [{
+    "type": "function",
+    "function": {
+        "name": "get_weather",
+        "description": "Get the current weather for a city",
+        "parameters": {
+            "type": "object",
+            "properties": {"city": {"type": "string"}},
+            "required": ["city"],
+        },
+    },
+}]
+result = engine.chat(
+    [{"role": "user", "content": "What is the weather in Paris? Use the tool."}],
+    tools=tools, temperature=0,
+)
+print(result.tool_calls)
+# [{'id': 'call_...', 'type': 'function',
+#   'function': {'name': 'get_weather', 'arguments': {'city': 'Paris'}}}]
+```
+
+Calls are validated against the schemas (function exists, required
+arguments present, types match); an invalid call gets one repair
+retry with the error fed back, then a clear `ToolCallError`.
+Without `tools=`, `chat()` returns a plain string as before. A model
+with no tool calling raises a clear error. llmforge only proposes
+calls — executing them, and any permission or online/offline
+decision, stays in your app. Verified offline on
+Qwen2.5-0.5B-Instruct: the code method and
+`POST /v1/chat/completions` returned the same `get_weather` call,
+and feeding the tool result back as a `tool` message produced the
+final answer. Constrained decoding is not implemented yet; calls are
+parsed and validated after generation.
