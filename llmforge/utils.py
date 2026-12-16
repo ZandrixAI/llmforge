@@ -776,6 +776,7 @@ def load(
     revision: Optional[str] = None,
     memory_budget: Optional[float] = None,
     expert_cache: Optional[float] = None,
+    device: Optional[str] = None,
     bits: int = 16,
     group_size: int = 64,
 ) -> Union[
@@ -805,6 +806,12 @@ def load(
         expert_cache (float, optional): Streamed-weight cache size
             in GB; only
             applies together with ``memory_budget``.
+        device (str, optional): With ``memory_budget``, where
+            calculation happens and streamed weights are cached:
+            ``"cpu"`` (default, system RAM), ``"cuda"`` (VRAM),
+            ``"mps"`` or ``"tpu"``. The budget is GB of that
+            device's memory. Ignored on the resident path, where
+            the caller moves the model.
         bits (int): 16 = full precision (default), 8/4 = quantized
             linear layers (quantized during load). Cannot combine
             with ``memory_budget`` streaming or ``adapter_path``.
@@ -841,6 +848,7 @@ def load(
             path_or_hf_repo,
             memory_budget=memory_budget,
             expert_cache=expert_cache,
+            device=device,
             tokenizer_config=tokenizer_config,
             model_config=model_config,
             adapter_path=adapter_path,

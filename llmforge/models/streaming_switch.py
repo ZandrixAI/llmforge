@@ -31,6 +31,14 @@ class StreamingSwitchGLU(nn.Module):
                 "memory_budget for training."
             )
 
+        # Fetch the routed set in parallel first when the provider
+        # supports it (disk reads + device copies overlap); compute
+        # below then hits the cache. Providers without prefetch, or
+        # a cache too small for the whole routed set, fetch on demand.
+        prefetch_many = getattr(self.expert_provider, "prefetch_many", None)
+        if prefetch_many is not None:
+            prefetch_many(indices.unique().tolist())
+
         def expert_fn(tokens, expert_id):
             gate_w, up_w, down_w = self.expert_provider(expert_id)
             gate = F.linear(tokens, gate_w)

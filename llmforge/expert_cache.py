@@ -60,7 +60,8 @@ class ExpertCache:
 
     ``get(key, loader)`` calls ``loader()`` on a miss; the loader
     returns ``(value, resident_bytes, bytes_read)`` where
-    ``resident_bytes`` is what the value occupies in RAM (after any
+    ``resident_bytes`` is what the value occupies in the cache's memory
+    (system RAM on CPU, device memory on CUDA/MPS/TPU, after any
     dtype conversion) and ``bytes_read`` is what was read from disk.
     An entry larger than the whole budget is returned uncached rather
     than evicting everything and still not fitting.
@@ -72,15 +73,15 @@ class ExpertCache:
         self.max_bytes = int(max_bytes)
         self._entries = OrderedDict()  # key -> (value, resident_bytes)
         self._prefetched = set()  # loaded by prefetch, not yet demanded
+        self._inflight = {}  # key -> Event, a load running outside the lock
         self._current_bytes = 0
         self.hits = 0
         self.misses = 0
         self.evictions = 0
         self.bytes_read = 0
-        # Dense layer prefetch fetches the next layer on a background
-        # thread while the current one computes; the lock keeps the
-        # LRU bookkeeping consistent. Loaders run under the lock, so a
-        # fetch for a layer being prefetched waits for that read.
+        # Prefetch fetches on background threads while the main thread
+        # computes; the lock keeps the LRU bookkeeping consistent and
+        # loaders run outside it (see get()).
         self._lock = threading.Lock()
 
     def get(self, key, loader, count=True):
@@ -89,35 +90,55 @@ class ExpertCache:
         # token), not as a hit; only entries already used and still
         # resident count as hits. That keeps hit_rate honest under
         # eviction instead of crediting prefetch loads as hits.
+        #
+        # Loaders run outside the lock (guarded by an in-flight event
+        # per key) so prefetch threads can read several experts/layers
+        # from disk and copy them to the device in parallel while the
+        # main thread computes; a demand for a key already loading
+        # waits for that load instead of starting a second read.
+        while True:
+            with self._lock:
+                entry = self._entries.get(key)
+                if entry is not None:
+                    if count:
+                        if key in self._prefetched:
+                            self._prefetched.discard(key)
+                            self.misses += 1
+                        else:
+                            self.hits += 1
+                    self._entries.move_to_end(key)
+                    return entry[0]
+                event = self._inflight.get(key)
+                if event is None:
+                    event = threading.Event()
+                    self._inflight[key] = event
+                    break
+            event.wait()
+        try:
+            value, resident_bytes, bytes_read = loader()
+        except BaseException:
+            with self._lock:
+                self._inflight.pop(key, None)
+                event.set()
+            raise
         with self._lock:
-            return self._get_locked(key, loader, count)
-
-    def _get_locked(self, key, loader, count=True):
-        entry = self._entries.get(key)
-        if entry is not None:
+            self._inflight.pop(key, None)
             if count:
-                if key in self._prefetched:
-                    self._prefetched.discard(key)
-                    self.misses += 1
-                else:
-                    self.hits += 1
-            self._entries.move_to_end(key)
-            return entry[0]
-        if count:
-            self.misses += 1
-        value, resident_bytes, bytes_read = loader()
-        self.bytes_read += bytes_read
-        if resident_bytes > self.max_bytes:
-            return value
-        while self._current_bytes + resident_bytes > self.max_bytes:
-            evicted_key, (_, evicted_bytes) = self._entries.popitem(last=False)
-            self._prefetched.discard(evicted_key)
-            self._current_bytes -= evicted_bytes
-            self.evictions += 1
-        self._entries[key] = (value, resident_bytes)
-        if not count:
-            self._prefetched.add(key)
-        self._current_bytes += resident_bytes
+                self.misses += 1
+            self.bytes_read += bytes_read
+            if resident_bytes <= self.max_bytes:
+                while self._current_bytes + resident_bytes > self.max_bytes:
+                    evicted_key, (_, evicted_bytes) = self._entries.popitem(
+                        last=False
+                    )
+                    self._prefetched.discard(evicted_key)
+                    self._current_bytes -= evicted_bytes
+                    self.evictions += 1
+                self._entries[key] = (value, resident_bytes)
+                if not count:
+                    self._prefetched.add(key)
+                self._current_bytes += resident_bytes
+            event.set()
         return value
 
     def stats(self):

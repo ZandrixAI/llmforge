@@ -81,6 +81,18 @@ def _validate_device(device: str) -> str:
     return device
 
 
+def _torch_device(device: str) -> torch.device:
+    """Map an llmforge device name to the torch device that runs it.
+
+    ``tpu`` is llmforge's name; torch_xla registers the device type
+    as ``xla``, so ``model.to("tpu")`` / ``torch.tensor(...,
+    device="tpu")`` would fail without this mapping.
+    """
+    if device == "tpu":
+        return xm.xla_device()
+    return torch.device(device)
+
+
 class BaseEngine:
     """
     Base engine providing common functionality for model loading, device handling,
@@ -115,7 +127,10 @@ class BaseEngine:
                 Passing it selects the separate streaming load path
                 (MoE experts for granitemoe/olmoe, dense transformer
                 layers for qwen2/qwen3); None (the default) is the
-                existing resident path.
+                existing resident path. The budget is GB of the
+                selected device's memory: system RAM on cpu, VRAM on
+                cuda, MPS unified memory, TPU HBM — streamed weights
+                are cached on that device, where calculation happens.
             expert_cache: Streamed-weight cache size as a float in GB
                 (experts for MoE models, layers for dense Qwen); only
                 applies together with memory_budget.
@@ -155,11 +170,6 @@ class BaseEngine:
                     "memory_budget streaming does not support tensor "
                     "parallelism yet; pass tensor_parallel=False."
                 )
-            if self.device != "cpu":
-                raise ValueError(
-                    "memory_budget streaming is CPU-only in this version; "
-                    f"got device={self.device!r}. Use device='cpu'."
-                )
         if tensor_parallel is None:
             # Historical default: on for the resident path. Streaming
             # rejects an explicit True above and runs single-device.
@@ -174,6 +184,7 @@ class BaseEngine:
             expert_cache=expert_cache,
             bits=bits,
             group_size=group_size,
+            device=self.device if streaming else None,
         )
         self.model.eval()
 
@@ -223,7 +234,11 @@ class BaseEngine:
             except Exception:
                 pass
 
-        self.model = self.model.to(self.device)
+        # Resident: move the whole model. Streaming: the trunk is
+        # already on the device and streamed weights live in the
+        # device cache outside parameters(), so this only re-affirms
+        # trunk/buffer placement.
+        self.model = self.model.to(_torch_device(self.device))
         self.model_params = sum(p.numel() for p in self.model.parameters())
         from llmforge.quant_module import QuantizedLinear
 

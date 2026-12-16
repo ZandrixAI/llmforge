@@ -94,8 +94,20 @@ def setup_arg_parser():
         help=(
             "Memory budget in GB as a float (e.g. 8.0). Passing it "
             "selects the streaming load path (MoE experts or dense "
-            "Qwen layers); omit it for the "
+            "Qwen layers) in GB of --device memory; omit it for the "
             "existing resident path."
+        ),
+    )
+    parser.add_argument(
+        "--device",
+        type=str,
+        default="cpu",
+        choices=["cpu", "cuda", "mps", "tpu"],
+        help=(
+            "Where calculation happens. With --memory-budget the "
+            "budget is GB of that device's memory (system RAM on "
+            "cpu, VRAM on cuda, MPS unified memory, TPU HBM) and "
+            "streamed weights are cached on the device."
         ),
     )
     parser.add_argument(
@@ -734,6 +746,15 @@ def stream_generate(
             )
             prompt = tokenizer.encode(prompt, add_special_tokens=add_special_tokens)
         prompt = torch.tensor(prompt)
+
+    # Calculation happens where the model's weights live; a prompt
+    # left on CPU would mismatch a CUDA/MPS/TPU model.
+    try:
+        model_device = next(model.parameters()).device
+    except StopIteration:
+        model_device = prompt.device
+    if prompt.device != model_device:
+        prompt = prompt.to(model_device)
 
     detokenizer = tokenizer.detokenizer
 
@@ -1512,7 +1533,14 @@ def main():
         model_config={"quantize_activations": args.quantize_activations},
         memory_budget=args.memory_budget,
         expert_cache=args.expert_cache,
+        device=args.device,
     )
+    if args.memory_budget is None and args.device != "cpu":
+        # Resident path: load() leaves placement to the caller.
+        from .streaming_loader import resolve_streaming_device
+
+        _, torch_device = resolve_streaming_device(args.device)
+        model = model.to(torch_device)
     for eos_token in args.extra_eos_token:
         tokenizer.add_eos_token(eos_token)
 
