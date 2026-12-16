@@ -813,8 +813,11 @@ def load(
             device's memory. Ignored on the resident path, where
             the caller moves the model.
         bits (int): 16 = full precision (default), 8/4 = quantized
-            linear layers (quantized during load). Cannot combine
-            with ``memory_budget`` streaming or ``adapter_path``.
+            linear layers (quantized during load). With
+            ``memory_budget`` MoE streaming, bits quantizes the
+            streamed experts in the cache (trunk stays full
+            precision); dense layer streaming rejects bits < 16.
+            Cannot combine with ``adapter_path``.
         group_size (int): Quantization group size for bits < 16.
     Returns:
         Union[Tuple[nn.Module, TokenizerWrapper], Tuple[nn.Module, TokenizerWrapper, Dict[str, Any]]]:
@@ -836,12 +839,6 @@ def load(
             "without the adapter."
         )
     if memory_budget is not None or expert_cache is not None:
-        if bits < 16:
-            raise ValueError(
-                "memory_budget streaming does not support bits < 16 "
-                "quantization yet; use bits=16 or load without "
-                "memory_budget."
-            )
         from .streaming_loader import load_streaming
 
         return load_streaming(
@@ -854,6 +851,8 @@ def load(
             adapter_path=adapter_path,
             return_config=return_config,
             revision=revision,
+            bits=bits,
+            group_size=group_size,
         )
 
     model_path = _download(path_or_hf_repo, revision=revision)
