@@ -108,12 +108,14 @@ minimum viable budget in the message instead of OOM-killing later.
 
 ## Scope of this version
 
-- Granite MoE (`granitemoe`, fused stacked experts, verified on the
-  real checkpoint), OLMoE (`olmoe`, separate gate/up/down experts;
-  layout code and synthetic tests in place, real-model streamed run
-  not yet verified) and dense Qwen (`qwen2`/`qwen3`, whole layers
-  streamed; verified on Qwen3-0.6B, qwen2 synthetic-tested)
-  checkpoints only, inference only. Other families raise a
+- Granite MoE (`granitemoe`, fused stacked experts), OLMoE
+  (`olmoe`, separate gate/up/down experts) and dense Qwen
+  (`qwen2`/`qwen3`, whole layers streamed) checkpoints only,
+  inference only. All four are verified on real checkpoints,
+  including a 570-question MMLU run where streamed answers matched
+  resident answers 570/570 — see
+  [benchmarks](benchmarks.md). OLMoE needs a fast disk at small
+  budgets: its expert working set is ~12 GB. Other families raise a
   clear error rather than silently falling back to the resident
   path, as does a checkpoint whose tensors do not match its family's
   layout. OLMoE checkpoints with expert biases (`mlp_bias=True`) are

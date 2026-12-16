@@ -14,7 +14,7 @@ A note on where this came from: LLMForge started as a clone of [mlx-lm](https://
 ## Key Features
 
 - **Multi-Device Support**: Run models on CPU, CUDA GPUs, Apple MPS, or TPU with automatic device detection
-- **Streaming**: run a model under a memory budget (`memory_budget=8.0`, float GB of the selected device's memory — system RAM on CPU, VRAM on CUDA, MPS unified memory, TPU HBM) with weights streamed from disk through an LRU cache on that device — MoE experts (verified on Granite MoE on CPU, OLMoE layout included) or dense Qwen2/Qwen3 transformer layers (verified on Qwen3-0.6B); CUDA/MPS/TPU streaming is implemented but not yet verified on hardware (see the demo below)
+- **Streaming**: run a model under a memory budget (`memory_budget=8.0`, float GB of the selected device's memory — system RAM on CPU, VRAM on CUDA, MPS unified memory, TPU HBM) with weights streamed from disk through an LRU cache on that device — MoE experts (Granite MoE, OLMoE) or dense Qwen2/Qwen3 transformer layers, all verified on real checkpoints on CPU — streamed MMLU answers matched resident 570/570, see docs/guides/benchmarks.md; CUDA/MPS/TPU streaming is implemented but not yet verified on hardware (see the demo below)
 - **Quantization & Offloading**: 4/8-bit weight quantization (`bits=`) and layer offloading options for larger models. These paths exist in code but are not benchmarked yet
 - **RL Self-Improvement**: Improve outputs without fine-tuning using:
   - Self-critique (model critiques its own output)
@@ -213,9 +213,10 @@ expert-cache hit rate); at `memory_budget=1.0, expert_cache=0.25` it
 was 0.95 GiB at 2.23 s/token, against 2.75 GiB resident, with token
 ids identical to the bf16 resident run at both budgets. See
 [docs/guides/expert_streaming.md](docs/guides/expert_streaming.md)
-for what the budget covers, the current scope (Granite MoE verified
-on CPU, OLMoE layout included but not yet verified on the real
-checkpoint, inference only; `device="cuda"/"mps"/"tpu"` caches
+for what the budget covers, the current scope (Granite MoE, OLMoE
+and dense Qwen2/Qwen3 verified on real checkpoints on CPU, including
+a 570-question MMLU streamed-vs-resident identity check in
+docs/guides/benchmarks.md; inference only; `device="cuda"/"mps"/"tpu"` caches
 streamed weights in device memory under the same budget, implemented
 but not yet verified on hardware), and the speed tradeoff.
 
