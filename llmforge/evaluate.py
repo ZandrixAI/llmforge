@@ -209,8 +209,8 @@ class MLXLM(LM):
             # If the entire prompt got truncated ignore the question
             if prefix_l == 0:
                 long_completions += 1
-                all_scores.extend([-float("inf")] * len(rs))
-                all_is_greedy.extend([False] * len(rs))
+                scores.extend([-float("inf")] * len(rs))
+                is_greedy.extend([False] * len(rs))
                 continue
 
             # model scoring, returns num_requests x (logp, is_greedy, length).
@@ -218,7 +218,11 @@ class MLXLM(LM):
             max_idx = torch.argmax(logprobs).item()
 
             for s in full_sequences:
-                inputs = s[len(prefix) :]
+                inputs = s[orig_prefix_l:]
+                if len(inputs) == 0:
+                    scores.append(-float("inf"))
+                    is_greedy.append(False)
+                    continue
                 # The logprobs from the last token of the prompt are
                 # for the first input token
                 scores.append(logprobs[0, inputs[0]].item())
@@ -304,7 +308,7 @@ class MLXLM(LM):
             batch = inputs[i : i + self._batch_size]
             scores, lengths, _ = self._score_fn(batch)
             mask = torch.arange(scores.shape[-1]) < lengths[:, None]
-            all_scores.extend((mask * scores).sum(dim=-1).tolist())
+            scores.extend((mask * scores).sum(dim=-1).tolist())
 
         return all_scores
 

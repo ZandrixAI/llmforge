@@ -180,27 +180,31 @@ def shard_linear(linear, mode: str, group=None):
     if group is None or group.size() == 1:
         return linear
 
-    if mode == "all-to-sharded":
-        sharded = ColumnParallelLinear(
-            linear.in_features,
-            linear.full_out_features
-            if hasattr(linear, "full_out_features")
-            else linear.out_features * group.size(),
-            bias=linear.bias is not None,
-            group=group,
-        )
-    elif mode == "sharded-to-all":
-        sharded = RowParallelLinear(
-            linear.full_in_features
-            if hasattr(linear, "full_in_features")
-            else linear.in_features * group.size(),
-            linear.out_features,
-            bias=linear.bias is not None,
-            group=group,
-        )
-    else:
-        raise ValueError(f"Unknown shard mode: {mode}")
-
+    rank, world = group.rank(), group.size()
+    with torch.no_grad():
+        if mode == "all-to-sharded":
+            sharded = ColumnParallelLinear(
+                linear.in_features, linear.out_features,
+                bias=linear.bias is not None, group=group,
+            )
+            local = linear.out_features // world
+            sharded.weight.copy_(
+                linear.weight[rank * local:(rank + 1) * local])
+            if linear.bias is not None:
+                sharded.bias.copy_(
+                    linear.bias[rank * local:(rank + 1) * local])
+        elif mode == "sharded-to-all":
+            sharded = RowParallelLinear(
+                linear.in_features, linear.out_features,
+                bias=linear.bias is not None, group=group,
+            )
+            local = linear.in_features // world
+            sharded.weight.copy_(
+                linear.weight[:, rank * local:(rank + 1) * local])
+            if linear.bias is not None and sharded.bias is not None:
+                sharded.bias.copy_(linear.bias)
+        else:
+            raise ValueError(f"Unknown shard mode: {mode}")
     return sharded
 
 
@@ -209,9 +213,15 @@ def shard_embedding(embedding, group=None):
     if group is None or group.size() == 1:
         return embedding
 
-    return ShardedEmbedding(
+    sharded = ShardedEmbedding(
         embedding.num_embeddings,
         embedding.embedding_dim,
         group=group,
         padding_idx=embedding.padding_idx,
     )
+    local = embedding.num_embeddings // group.size()
+    rank = group.rank()
+    with torch.no_grad():
+        sharded.weight.copy_(
+            embedding.weight[rank * local:(rank + 1) * local])
+    return sharded
