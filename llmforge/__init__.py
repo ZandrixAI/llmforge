@@ -21,6 +21,7 @@ _LAZY = {
     "load": ".utils",
     "BaseEngine": ".base_engine",
     "InferenceEngine": ".inference",
+    "ChatResult": ".tool_calling",
     "RLEngine": ".rl",
 }
 
