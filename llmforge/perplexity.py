@@ -61,16 +61,24 @@ def eval_ppl(model, data, batch_size=8):
     Returns:
         tuple: (perplexity, standard_error)
     """
+    if batch_size <= 0:
+        raise ValueError(f"batch_size must be positive; got {batch_size}")
+    if len(data) == 0 or data.shape[-1] < 2:
+        raise ValueError("data must contain sequences of at least 2 tokens")
     all_losses = []
-
+    device = next(model.parameters(), torch.empty(0)).device
+    was_training = model.training
+    model.eval()
     num_batches = (len(data) + batch_size - 1) // batch_size
     for i, s in enumerate(range(0, len(data), batch_size)):
-        batch = data[s : s + batch_size]
-        # Forward pass: get logits for all tokens except last
-        logits = model(batch[:, :-1]).to(torch.float32)
-
-        # Calculate cross-entropy loss with next tokens
-        losses = nn.functional.cross_entropy(logits, batch[:, 1:], reduction="none")
+        batch = data[s : s + batch_size].to(device)
+        with torch.no_grad():
+            logits = model(batch[:, :-1]).to(torch.float32)
+        losses = nn.functional.cross_entropy(
+            logits.reshape(-1, logits.shape[-1]),
+            batch[:, 1:].reshape(-1),
+            reduction="none",
+        )
         # Store individual token losses
         all_losses.append(losses.flatten())
 
@@ -88,11 +96,12 @@ def eval_ppl(model, data, batch_size=8):
     ppl = math.exp(mean_loss)
     # Calculate standard error
     std_dev = torch.sqrt(torch.var(all_losses, unbiased=True)).item()
-    num_tokens = all_losses.size
+    num_tokens = all_losses.numel()
     standard_error = std_dev / math.sqrt(num_tokens)
     # Delta approximation for standard error of perplexity
     standard_error_ppl = ppl * standard_error
-
+    if was_training:
+        model.train()
     return ppl, standard_error_ppl
 
 
@@ -183,7 +192,7 @@ def main():
     # Additional statistics
     print(f"\nDataset statistics:")
     print(f"  Total samples: {len(data)}")
-    print(f"  Total tokens: {data.size}")
+    print(f"  Total tokens: {data.numel()}")
 
 
 if __name__ == "__main__":
