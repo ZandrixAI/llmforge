@@ -111,6 +111,7 @@ class BaseEngine:
         memory_budget: Optional[float] = None,
         expert_cache: Optional[float] = None,
         group_size: int = 64,
+        trust_remote_code: bool = False,
     ):
         """
         Args:
@@ -122,6 +123,9 @@ class BaseEngine:
                   during load so peak RAM never holds the full float
                   model). Anything else is an error.
             group_size: Quantization group size for bits < 16.
+            trust_remote_code: Execute Python code shipped in the
+                checkpoint (tokenizer/model_file). Default False:
+                loading a model must not run its code.
             offload: Enable layer offloading (layers move GPU↔CPU on-the-fly)
             memory_budget: Memory budget as a float in GB (e.g. 8.0).
                 Passing it selects the separate streaming load path
@@ -173,7 +177,7 @@ class BaseEngine:
 
         self.model, self.tokenizer = load(
             model_name,
-            tokenizer_config={"trust_remote_code": True},
+            tokenizer_config={"trust_remote_code": trust_remote_code},
             memory_budget=memory_budget,
             expert_cache=expert_cache,
             bits=bits,
@@ -328,6 +332,7 @@ class BaseEngine:
         memory_budget: Optional[float] = None,
         expert_cache: Optional[float] = None,
         group_size: int = 64,
+        trust_remote_code: bool = False,
     ):
         """
         Load any model (including 400B-500B param models) with automatic

@@ -199,6 +199,7 @@ def _download(
     path_or_hf_repo: str,
     revision: Optional[str] = None,
     allow_patterns: List[str] = None,
+    trust_remote_code: bool = False,
 ) -> Path:
     """
     Ensures the model is available locally. If the path does not exist locally,
@@ -214,17 +215,19 @@ def _download(
     model_path = Path(path_or_hf_repo)
 
     if not model_path.exists():
+        # Checkpoint Python files are only downloaded when the caller
+        # explicitly opted into trust_remote_code; by default loading
+        # a model must not fetch (let alone run) its code.
         allow_patterns = allow_patterns or [
             "*.json",
             "model*.safetensors",
-            "*.py",
             "tokenizer.model",
             "*.tiktoken",
             "tiktoken.model",
             "*.txt",
             "*.jsonl",
             "*.jinja",
-        ]
+        ] + (["*.py"] if trust_remote_code else [])
         model_path = Path(
             snapshot_download(
                 path_or_hf_repo,
@@ -582,6 +585,7 @@ def load_model(
     get_model_classes: Callable[[dict], Tuple[Type[nn.Module], Type]] = _get_classes,
     bits: int = 16,
     group_size: int = 64,
+    trust_remote_code: bool = False,
 ) -> Tuple[nn.Module, dict]:
     """
     Load and initialize the model from a given path.
@@ -651,6 +655,13 @@ def load_model(
         weights.update(safetensors.torch.load_file(wf))
 
     if (model_file := config.get("model_file")) is not None:
+        if not trust_remote_code:
+            raise ValueError(
+                "checkpoint config sets model_file "
+                f"({model_file!r}), which would execute Python code "
+                "from the checkpoint. Refusing by default; pass "
+                "trust_remote_code=True only for checkpoints you trust."
+            )
         spec = importlib.util.spec_from_file_location(
             "custom_model",
             model_path / model_file,
@@ -683,35 +694,20 @@ def load_model(
     if hasattr(model, "sanitize"):
         weights = model.sanitize(weights)
 
-    def _quantize(quantization):
-        # Placeholder: quantization is handled separately in PyTorch
-        pass
-
-    if (quantization := config.get("quantization", None)) is not None:
-        _quantize(quantization)
-
-    elif quantization_config := config.get("quantization_config", False):
-        quant_method = quantization_config["quant_method"]
-        if quant_method == "bitnet":
-            from .models.bitlinear_layers import bitnet_quantize
-
-            model = bitnet_quantize(model, quantization_config)
-        elif quant_method == "mxfp4":
-            quantization = {"group_size": 32, "bits": 4, "mode": "mxfp4"}
-            config["quantization"] = quantization
-            config["quantization_config"] = quantization
-            _quantize(quantization)
-        elif quant_method == "compressed-tensors":
-            quantization = {"group_size": 32, "bits": 4, "mode": "affine"}
-            config["quantization"] = quantization
-            config["quantization_config"] = quantization
-            _quantize(quantization)
-        elif quant_method in ("awq", "gptq"):
-            weights, quantization = _transform_awq_weights(weights, quantization_config)
-            config["quantization"] = quantization
-            config["quantization_config"] = quantization
-            _quantize(quantization)
-
+    # Pre-quantized checkpoints are not loadable yet. Say so instead
+    # of silently loading them as dense/full-precision (the old
+    # placeholder did exactly that and claimed quantization).
+    if config.get("quantization") is not None or config.get(
+        "quantization_config"
+    ):
+        raise ValueError(
+            "this checkpoint is pre-quantized "
+            f"(quantization={config.get('quantization')!r}, "
+            f"quantization_config={config.get('quantization_config')!r}) "
+            "and llmforge cannot load pre-quantized checkpoints yet. "
+            "Load the full-precision checkpoint, optionally with "
+            "bits=4/8 to quantize during load."
+        )
     if config.get("quantize_activations", False):
         # Placeholder: activation quantization kept as stub
         pass
@@ -746,18 +742,21 @@ def load_tokenizer(model_path, tokenizer_config_extra=None, eos_token_ids=None):
     """Load a huggingface tokenizer and try to infer the type of streaming
     detokenizer to use.
     """
+    trust_remote_code = bool(
+        (tokenizer_config_extra or {}).get("trust_remote_code")
+    )
     model_path = _download(
         model_path,
+        trust_remote_code=trust_remote_code,
         allow_patterns=[
             "*.json",
-            "*.py",
             "tokenizer.model",
             "*.tiktoken",
             "tiktoken.model",
             "*.txt",
             "*.jsonl",
             "*.jinja",
-        ],
+        ] + (["*.py"] if trust_remote_code else []),
     )
     return _load_tokenizer(
         model_path,
@@ -855,11 +854,18 @@ def load(
             group_size=group_size,
         )
 
-    model_path = _download(path_or_hf_repo, revision=revision)
+    trust_remote_code = bool(
+        (tokenizer_config or {}).get("trust_remote_code")
+    )
+    model_path = _download(
+        path_or_hf_repo, revision=revision,
+        trust_remote_code=trust_remote_code,
+    )
 
     model, config = load_model(
         model_path, lazy, model_config=model_config,
         bits=bits, group_size=group_size,
+        trust_remote_code=trust_remote_code,
     )
     if adapter_path is not None:
         model = load_adapters(model, adapter_path)
@@ -879,6 +885,7 @@ def sharded_load(
     pipeline_group=None,
     tensor_group=None,
     return_config: bool = False,
+    trust_remote_code: bool = False,
 ):
     from .distributed import init as dist_init
 
@@ -899,7 +906,7 @@ def sharded_load(
 
     tokenizer = load_tokenizer(
         model_path,
-        {"trust_remote_code": True},
+        {"trust_remote_code": trust_remote_code},
         eos_token_ids=config.get("eos_token_id", None),
     )
 
@@ -1094,94 +1101,46 @@ def save_model(
         )
 
 
-def quantize_model(
-    model: nn.Module,
-    config: dict,
-    group_size: Optional[int],
-    bits: Optional[int],
-    mode: str = "affine",
-    quant_predicate: Optional[Callable[[str, nn.Module], Union[bool, dict]]] = None,
-) -> Tuple[nn.Module, dict]:
+def quantize_model(model, config, group_size, bits, mode="affine",
+                   quant_predicate=None):
+    """Not implemented: converting to a quantized checkpoint on disk.
+
+    This used to be a placeholder that left weights untouched while
+    writing a quantization config claiming otherwise. Refuse clearly
+    instead; bits=4/8 quantizes in memory during load.
     """
-    Applies quantization to the model weights.
-
-    Args:
-        model (nn.Module): The model to be quantized.
-        config (dict): Model configuration.
-        group_size (Optional[int]): Group size for quantization.
-        bits (Optional[int]): Bits per weight for quantization.
-        mode (str): The quantization mode.
-        quant_predicate (Callable): A callable that decides how to quantize
-          each layer based on the path. Accepts the layer `path` and the
-          `module`. Returns either a bool to signify quantize/no quantize or
-          a dict of quantization parameters to pass to `to_quantized`.
-
-    Returns:
-        Tuple: Tuple containing quantized model and config.
-    """
-
-    def defaults_for_mode(mode, group_size, bits):
-        mode_defaults = {
-            "affine": (64, 4),
-            "mxfp4": (32, 4),
-            "nvfp4": (16, 4),
-            "mxfp8": (32, 8),
-        }
-        default_group_size, default_bits = mode_defaults[mode]
-        return group_size or default_group_size, bits or default_bits
-
-    quantized_config = copy.deepcopy(config)
-
-    quant_predicate = quant_predicate or getattr(model, "quant_predicate", None)
-    group_size, bits = defaults_for_mode(mode, group_size, bits)
-    quant_params = {"group_size": group_size, "bits": bits, "mode": mode}
-    if "quantization" in quantized_config:
-        fine_grained_config = True
-    else:
-        fine_grained_config = False
-        quantized_config["quantization"] = quant_params
-
-    def wrapped_predicate(path, module):
-        if not hasattr(module, "to_quantized"):
-            return False
-        if module.weight.shape[-1] % group_size != 0:
-            return False
-        bool_or_params = True
-        if quant_predicate is not None:
-            bool_or_params = quant_predicate(path, module)
-        if isinstance(bool_or_params, dict):
-            quantized_config["quantization"][path] = bool_or_params
-        elif fine_grained_config and bool_or_params:
-            quantized_config["quantization"][path] = quant_params
-        return bool_or_params
-
-    # Placeholder: quantization kept separate in PyTorch
-    # nn.quantize(
-    #     model,
-    #     group_size,
-    #     bits,
-    #     mode=mode,
-    #     class_predicate=wrapped_predicate,
-    # )
-    quantized_config["quantization_config"] = quantized_config["quantization"]
-
-    bpw = compute_bits_per_weight(model)
-    print(f"[INFO] Quantized model with {bpw:.3f} bits per weight.")
-
-    return model, quantized_config
+    raise NotImplementedError(
+        "converting to a quantized checkpoint is not implemented; "
+        "the old code saved full-precision weights with a lying "
+        "quantization config. Use InferenceEngine(..., bits=4) or "
+        "load(..., bits=4) to quantize during load instead."
+    )
 
 
 def dequantize_model(model: nn.Module) -> nn.Module:
-    """
-    Dequantize the quantized layers in the model.
+    """Replace QuantizedLinear layers with dense nn.Linear layers."""
+    from .quant_module import QuantizedLinear
 
-    Args:
-        model (nn.Module): The model with quantized layers.
-
-    Returns:
-        nn.Module: The model with dequantized layers.
-    """
-    # Stub: dequantization is not applicable in PyTorch conversion
+    if isinstance(model, QuantizedLinear):
+        linear = nn.Linear(model.in_features, model.out_features,
+                           bias=model.bias is not None)
+        with torch.no_grad():
+            linear.weight.copy_(model.dequantize(linear.weight.dtype))
+            if model.bias is not None:
+                linear.bias.copy_(model.bias)
+        return linear
+    replaced = 0
+    for name, module in list(model.named_modules()):
+        if isinstance(module, QuantizedLinear) and name:
+            parent_name, _, child = name.rpartition(".")
+            parent = model.get_submodule(parent_name) if parent_name else model
+            setattr(parent, child, dequantize_model(module))
+            replaced += 1
+    if replaced == 0:
+        raise ValueError(
+            "dequantize requested but the model has no quantized "
+            "layers; refusing to claim dequantization happened."
+        )
     return model
 
 
@@ -1232,7 +1191,8 @@ def save(
     save_config(config, config_path=dst_path / "config.json")
     tokenizer.save_pretrained(dst_path)
 
-    for p in ["*.py", "generation_config.json"]:
+    # Do not propagate checkpoint Python code into saved models.
+    for p in ["generation_config.json"]:
         for file in glob.glob(str(src_path / p)):
             shutil.copy(file, dst_path)
 
