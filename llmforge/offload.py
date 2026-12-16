@@ -199,6 +199,7 @@ class OffloadModel:
         model_name: str,
         bits: int = 4,
         gpu_memory_fraction: float = 0.7,
+        trust_remote_code: bool = False,
     ):
         """
         Load a massive model with automatic offloading and quantization.
@@ -217,7 +218,7 @@ class OffloadModel:
         # bits= quantizes during load; no full float model in RAM.
         model, tokenizer = _load(
             model_name,
-            tokenizer_config={"trust_remote_code": True},
+            tokenizer_config={"trust_remote_code": trust_remote_code},
             bits=bits,
         )
 
@@ -238,6 +239,7 @@ class AccelerateOffload:
         model_name: str,
         max_memory: Optional[Dict[str, str]] = None,
         offload_folder: Optional[str] = None,
+        trust_remote_code: bool = False,
     ):
         """
         Load model with accelerate's device_map="auto".
@@ -257,7 +259,7 @@ class AccelerateOffload:
 
         os.makedirs(offload_folder, exist_ok=True)
 
-        tokenizer = AutoTokenizer.from_pretrained(model_name, trust_remote_code=True)
+        tokenizer = AutoTokenizer.from_pretrained(model_name, trust_remote_code=trust_remote_code)
 
         if max_memory is None:
             import psutil
@@ -278,7 +280,7 @@ class AccelerateOffload:
             max_memory=max_memory,
             offload_folder=offload_folder,
             torch_dtype=torch.float16,
-            trust_remote_code=True,
+            trust_remote_code=trust_remote_code,
             low_cpu_mem_usage=True,
         )
 
