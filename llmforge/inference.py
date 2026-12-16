@@ -20,11 +20,11 @@ class InferenceEngine(BaseEngine):
 
     def __init__(self, model_name, device=None, tensor_parallel=None, bits=16,
                  offload=False, memory_budget=None, expert_cache=None,
-                 group_size=64):
+                 group_size=64, trust_remote_code=False):
         super().__init__(
             model_name, device, tensor_parallel, bits, offload,
             memory_budget=memory_budget, expert_cache=expert_cache,
-            group_size=group_size,
+            group_size=group_size, trust_remote_code=trust_remote_code,
         )
         self.eos_token_ids = self._get_eos_ids()
 
