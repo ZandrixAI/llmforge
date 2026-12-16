@@ -107,7 +107,11 @@ def create_attention_mask(
         return create_causal_mask(N, offset, window_size=window_size)
     elif N == 1:
         return None
-    elif return_array:
+    elif return_array or offset:
+        # With a non-empty cache the queries sit at positions
+        # offset..offset+N-1, so SDPA's is_causal (which aligns to the
+        # top-left) would mask out most of the cached prefix. An explicit
+        # mask is required for chunked prefill / prompt-cache reuse.
         return create_causal_mask(N, offset, window_size=window_size)
     else:
         return "causal"

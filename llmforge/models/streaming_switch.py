@@ -7,10 +7,11 @@ streaming loader binds to the weight store and LRU expert cache.
 Inference only.
 """
 
+import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-from .switch_layers import SwiGLU, _grouped_expert_forward
+from .switch_layers import SwiGLU, _batched_linear, _grouped_expert_forward
 
 
 class StreamingSwitchGLU(nn.Module):
@@ -45,7 +46,27 @@ class StreamingSwitchGLU(nn.Module):
             up = F.linear(tokens, up_w)
             return F.linear(self.activation(up, gate), down_w)
 
-        return _grouped_expert_forward(x, indices, expert_fn)
+        def batched_fn(padded, expert_ids):
+            # Prefill-sized routed set: stack the routed experts' weights
+            # (already fetched into the cache above) and use batched
+            # matmuls; the per-expert F.linear loop is ~40x slower here.
+            # Chunk the stacking so the transient stacked copy stays
+            # bounded (8 experts at a time) instead of materializing
+            # every routed expert's weights at once beyond the budget.
+            outs = []
+            for start in range(0, len(expert_ids), 8):
+                chunk_ids = expert_ids[start:start + 8]
+                weights = [self.expert_provider(e) for e in chunk_ids]
+                gate_w = torch.stack([w[0] for w in weights])
+                up_w = torch.stack([w[1] for w in weights])
+                down_w = torch.stack([w[2] for w in weights])
+                gate = _batched_linear(padded[start:start + 8], gate_w)
+                up = _batched_linear(padded[start:start + 8], up_w)
+                outs.append(
+                    _batched_linear(self.activation(up, gate), down_w))
+            return torch.cat(outs, dim=0)
+
+        return _grouped_expert_forward(x, indices, expert_fn, batched_fn)
 
     def extra_repr(self):
         return (

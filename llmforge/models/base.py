@@ -52,8 +52,11 @@ def create_attention_mask(
         return cache.make_mask(N, return_array=return_array, window_size=window_size)
     if N == 1:
         return None
-    if return_array or (window_size and N > window_size):
-        return create_causal_mask(N, window_size=window_size)
+    offset = getattr(cache, "offset", 0) or 0
+    if return_array or offset or (window_size and N > window_size):
+        # offset > 0: queries are not at positions 0..N-1, so SDPA
+        # is_causal would mask the cached prefix; use an explicit mask.
+        return create_causal_mask(N, offset=offset, window_size=window_size)
     return "causal"
 
 
