@@ -78,6 +78,10 @@ def setup_arg_parser():
 
 def main():
     parser = setup_arg_parser()
+    parser.add_argument(
+        "--trust-remote-code", action="store_true",
+        help="Execute Python code shipped in the checkpoint (default off).",
+    )
     args = parser.parse_args()
     torch.manual_seed(0)
 
@@ -99,7 +103,7 @@ def main():
         model, tokenizer, config = load(
             model_path,
             return_config=True,
-            tokenizer_config={"trust_remote_code": True},
+            tokenizer_config={"trust_remote_code": getattr(args, "trust_remote_code", False)},
             model_config={"quantize_activations": args.quantize_activations},
         )
 
