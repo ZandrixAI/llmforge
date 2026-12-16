@@ -14,6 +14,14 @@ import torch.nn.functional as F
 from .switch_layers import SwiGLU, _batched_linear, _grouped_expert_forward
 
 
+def _materialize(weight, dtype):
+    # Quantized streamed experts are cached packed; dequantize a
+    # transient copy for compute. Plain tensors pass through.
+    if isinstance(weight, torch.Tensor):
+        return weight
+    return weight.dequantize(dtype)
+
+
 class StreamingSwitchGLU(nn.Module):
     def __init__(self, input_dims, hidden_dims, num_experts, expert_provider,
                  activation=None):
@@ -41,7 +49,10 @@ class StreamingSwitchGLU(nn.Module):
             prefetch_many(indices.unique().tolist())
 
         def expert_fn(tokens, expert_id):
-            gate_w, up_w, down_w = self.expert_provider(expert_id)
+            gate_w, up_w, down_w = (
+                _materialize(w, tokens.dtype)
+                for w in self.expert_provider(expert_id)
+            )
             gate = F.linear(tokens, gate_w)
             up = F.linear(tokens, up_w)
             return F.linear(self.activation(up, gate), down_w)
@@ -56,7 +67,11 @@ class StreamingSwitchGLU(nn.Module):
             outs = []
             for start in range(0, len(expert_ids), 8):
                 chunk_ids = expert_ids[start:start + 8]
-                weights = [self.expert_provider(e) for e in chunk_ids]
+                weights = [
+                    tuple(_materialize(w, padded.dtype)
+                          for w in self.expert_provider(e))
+                    for e in chunk_ids
+                ]
                 gate_w = torch.stack([w[0] for w in weights])
                 up_w = torch.stack([w[1] for w in weights])
                 down_w = torch.stack([w[2] for w in weights])
