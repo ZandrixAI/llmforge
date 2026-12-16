@@ -321,9 +321,9 @@ In short, the license allows you to:
 - modify it and create derivative works
 - re-sell the software
 
-With the condition that if you redistribute or sell the software, you must include prominent acknowledgment: "This product includes LLMForge technology by ZandrixAI".
+With the condition that if you redistribute or sell the software, you must include prominent acknowledgment: "This product includes LLMForge technology by Zandrix".
 
-You may not use the name "LLMForge" or "ZandrixAI" as part of your own product name, brand, or trademark.
+You may not use the name "LLMForge" or "Zandrix" as part of your own product name, brand, or trademark.
 
 ## Roadmap
 

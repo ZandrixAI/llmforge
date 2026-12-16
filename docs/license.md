@@ -8,8 +8,8 @@ llmforge is under the LLMForge Commercial License. In short: you can use
 it, modify it, and sell it, including commercially. Two conditions come
 with that. Keep the copyright notice in redistributions, and if you
 redistribute or sell it, include a prominent acknowledgment:
-"This product includes LLMForge technology by ZandrixAI". You also can't
-use the name "LLMForge" or "ZandrixAI" as part of your own product name,
+"This product includes LLMForge technology by Zandrix". You also can't
+use the name "LLMForge" or "Zandrix" as part of your own product name,
 brand, or trademark.
 
 Parts of the codebase are derived from
@@ -20,7 +20,7 @@ The full license text:
 
 ```text
 LLMForge Commercial License
-Copyright (c) 2026 ZandrixAI
+Copyright (c) 2026 Zandrix
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
@@ -31,9 +31,9 @@ furnished to do so, subject to the following conditions:
 
 1. Redistributions of the Software must retain the above copyright notice.
 2. If you redistribute or sell the Software, you must include prominent 
-   acknowledgment: "This product includes LLMForge technology by ZandrixAI" 
+   acknowledgment: "This product includes LLMForge technology by Zandrix" 
    in your documentation or product materials.
-3. You may not use the name "LLMForge" or "ZandrixAI" as part of your own 
+3. You may not use the name "LLMForge" or "Zandrix" as part of your own 
    product name, brand, or trademark.
 
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR

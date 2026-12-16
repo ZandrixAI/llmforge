@@ -10,7 +10,7 @@ readme = "README.md"
 license = {text = "LLMForge Commercial License"}
 requires-python = ">=3.10"
 authors = [
-    {name = "ZandrixAI"},
+    {name = "Zandrix"},
 ]
 keywords = [
     "llm",
