@@ -16,6 +16,12 @@ cache size, `--adapter-path`, `--allowed-origins`, and so on).
 > The server has no authentication. It only implements basic security
 > checks, so don't expose it to the internet as-is.
 
+Verified 2026-12-16 on CPU with Qwen2.5-0.5B-Instruct: `/health`,
+`/version`, `/v1/models`, `/v1/chat/completions` and
+`/v1/completions` all respond. The server is single-process;
+`--pipeline` (distributed sharding from the mlx original) is not
+supported and errors clearly instead of being ignored.
+
 ## Endpoints
 
 | Method | Path | What it does |

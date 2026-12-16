@@ -492,12 +492,19 @@ class ModelProvider:
         self.draft_model = None
         self.is_batchable = False
 
-        group = None
-        self.pipeline_group = group if group.size() > 1 and cli_args.pipeline else None
-        self.tensor_group = (
-            group if group.size() > 1 and not cli_args.pipeline else None
-        )
-        self.is_distributed = group.size() > 1
+        # The PyTorch port has no distributed process group here (the
+        # mlx distributed group this was ported from does not exist),
+        # so the server always runs single-process. --pipeline used to
+        # select between pipeline/tensor sharding of that group; say
+        # so clearly instead of crashing on group.size().
+        if getattr(cli_args, "pipeline", False):
+            raise ValueError(
+                "--pipeline (distributed pipeline/tensor sharding) is "
+                "not supported by the PyTorch server; run without it"
+            )
+        self.pipeline_group = None
+        self.tensor_group = None
+        self.is_distributed = False
 
         # Preload the default model if it is provided
         self.default_model_map = {}
@@ -531,29 +538,17 @@ class ModelProvider:
                     "argument or in the HTTP request"
                 )
             adapter_path = adapter_path or self.cli_args.adapter_path
-            # TODO: Generalize distributed load
-            if self.is_distributed:
-                model, tokenizer = sharded_load(
-                    self.cli_args.model, self.pipeline_group, self.tensor_group
-                )
-            else:
-                model, tokenizer = load(
-                    self.cli_args.model,
-                    adapter_path=adapter_path,
-                    tokenizer_config=tokenizer_config,
-                )
+            model, tokenizer = load(
+                self.cli_args.model,
+                adapter_path=adapter_path,
+                tokenizer_config=tokenizer_config,
+            )
         else:
-            # TODO: Generalize distributed load
-            if self.is_distributed:
-                model, tokenizer = sharded_load(
-                    model_path, self.pipeline_group, self.tensor_group
-                )
-            else:
-                model, tokenizer = load(
-                    model_path,
-                    adapter_path=adapter_path,
-                    tokenizer_config=tokenizer_config,
-                )
+            model, tokenizer = load(
+                model_path,
+                adapter_path=adapter_path,
+                tokenizer_config=tokenizer_config,
+            )
 
         if self.cli_args.use_default_chat_template:
             if tokenizer.chat_template is None:
@@ -642,7 +637,7 @@ class ResponseGenerator:
         self._is_distributed = False
         self._rank = 0
         self._stop = False
-        self._generation_thread = Thread(target=self._generate)
+        self._generation_thread = Thread(target=self._generate, daemon=True)
         self._generation_thread.start()
 
     def stop_and_join(self):
@@ -1872,13 +1867,9 @@ def run(
     server_class=ThreadingHTTPServer,
     handler_class=APIHandler,
 ):
-    group = None
     prompt_cache = LRUPromptCache(model_provider.cli_args.prompt_cache_size)
     response_generator = ResponseGenerator(model_provider, prompt_cache)
-    if group.rank() == 0:
-        _run_http_server(host, port, response_generator)
-    else:
-        response_generator.join()
+    _run_http_server(host, port, response_generator)
 
 
 def main():
