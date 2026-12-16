@@ -1,21 +1,10 @@
 # Inference Guide
 
-The `InferenceEngine` provides a clean interface for text generation and chat interactions. It inherits from `BaseEngine` which handles device detection, model loading, and quantization.
+`InferenceEngine` is what most people use llmforge through. It inherits from `BaseEngine`, which handles device detection, model loading, and quantization, and adds text generation and chat on top.
 
-## Overview
+## Basic usage
 
-```
-InferenceEngine (inherits from BaseEngine)
-├── Model Loading & Tokenization
-├── Device Management (CPU/GPU/MPS/TPU)
-├── Quantization (FP16/INT8/INT4)
-├── Text Generation
-└── Chat Interface
-```
-
-## Basic Usage
-
-### Plain Text Generation
+Plain generation takes a prompt string:
 
 ```python
 from llmforge import InferenceEngine
@@ -29,7 +18,7 @@ result = engine.generate(prompt, max_tokens=128, temperature=0.7)
 print(result)
 ```
 
-### Chat Mode
+Chat takes a list of messages instead, in the usual system/user/assistant shape:
 
 ```python
 from llmforge import InferenceEngine
@@ -49,18 +38,16 @@ response = engine.chat(messages, max_tokens=256, temperature=0.7)
 print(response)
 ```
 
----
+## Devices
 
-## Device Configuration
-
-### Auto-Detect (Default)
+By default the engine picks a device for you:
 
 ```python
 # Automatically selects best device: CUDA > TPU > MPS > CPU
 engine = InferenceEngine("Qwen/Qwen3-0.6B")
 ```
 
-### Explicit Device
+If you'd rather choose — say you have a GPU but want the model on CPU anyway — pass `device=`:
 
 ```python
 from llmforge import InferenceEngine
@@ -72,7 +59,7 @@ engine = InferenceEngine(
 )
 ```
 
-### Check Available Devices
+And if you're not sure what llmforge can see on your machine:
 
 ```python
 from llmforge.base_engine import available_devices
@@ -82,11 +69,9 @@ for name, info in devices.items():
     print(f"{name}: {info}")
 ```
 
----
-
 ## Quantization
 
-Reduce memory usage with quantization:
+Pass `bits=` to load the weights at lower precision and use less memory:
 
 ```python
 from llmforge import InferenceEngine
@@ -110,9 +95,11 @@ engine = InferenceEngine(
 )
 ```
 
----
+Those percentages are weight size. What you actually save in RAM depends on the model and what else is resident, so measure before you count on a number.
 
-## Generation Parameters
+## Generation parameters
+
+The parameters are:
 
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
@@ -120,7 +107,7 @@ engine = InferenceEngine(
 | `max_tokens` | int | 128 | Maximum tokens to generate |
 | `temperature` | float | 0.7 | Sampling temperature (0=greedy, 1=random) |
 
-### Temperature Guide
+Temperature is the one people fiddle with most. Rough guide:
 
 | Temperature | Use Case |
 |------------|----------|
@@ -129,13 +116,9 @@ engine = InferenceEngine(
 | 0.4-0.7 | Balanced (default) |
 | 0.8-1.0 | Creative, diverse outputs |
 
----
+## Bigger models: tensor parallelism and offloading
 
-## Advanced Options
-
-### Tensor Parallelism
-
-Automatically shard large models across multiple devices:
+For models that don't fit on one device, there's tensor parallelism to shard across devices:
 
 ```python
 from llmforge import InferenceEngine
@@ -146,9 +129,7 @@ engine = InferenceEngine(
 )
 ```
 
-### Layer Offloading
-
-For very large models, enable layer offloading:
+Or layer offloading, which moves layers to CPU as needed:
 
 ```python
 from llmforge import InferenceEngine
@@ -160,9 +141,9 @@ engine = InferenceEngine(
 )
 ```
 
----
+## When a device isn't there
 
-## Error Handling
+Asking for a device that isn't available raises `RuntimeError`, so you can catch it and fall back yourself:
 
 ```python
 from llmforge import InferenceEngine
@@ -175,19 +156,9 @@ except RuntimeError as e:
     engine = InferenceEngine("Qwen/Qwen3-0.6B", device="cpu")
 ```
 
----
-
-## Next Steps
-
-- [RL Engine Guide](rl_engine.md) - Self-improving responses
-- [Chat API](chat.md) - Interactive chat interface
-- [Quantization](../advanced/quantization.md) - Memory optimization
-
 ## Tool calling (both connection methods)
 
-Pass OpenAI-style function schemas to `chat()` and you get a
-structured `ChatResult` back instead of a string — the same call the
-HTTP server returns in `tool_calls`:
+Pass OpenAI-style function schemas to `chat()` and you get a structured `ChatResult` back instead of a string — the same call the HTTP server returns in `tool_calls`:
 
 ```python
 from llmforge import InferenceEngine
@@ -214,15 +185,8 @@ print(result.tool_calls)
 #   'function': {'name': 'get_weather', 'arguments': {'city': 'Paris'}}}]
 ```
 
-Calls are validated against the schemas (function exists, required
-arguments present, types match); an invalid call gets one repair
-retry with the error fed back, then a clear `ToolCallError`.
-Without `tools=`, `chat()` returns a plain string as before. A model
-with no tool calling raises a clear error. llmforge only proposes
-calls — executing them, and any permission or online/offline
-decision, stays in your app. Verified offline on
-Qwen2.5-0.5B-Instruct: the code method and
-`POST /v1/chat/completions` returned the same `get_weather` call,
-and feeding the tool result back as a `tool` message produced the
-final answer. Constrained decoding is not implemented yet; calls are
-parsed and validated after generation.
+Calls are validated against the schemas (function exists, required arguments present, types match); an invalid call gets one repair retry with the error fed back, then a clear `ToolCallError`. Without `tools=`, `chat()` returns a plain string as before. A model with no tool calling raises a clear error. llmforge only proposes calls — executing them, and any permission or online/offline decision, stays in your app. Verified offline on Qwen2.5-0.5B-Instruct: the code method and `POST /v1/chat/completions` returned the same `get_weather` call, and feeding the tool result back as a `tool` message produced the final answer. Constrained decoding is not implemented yet; calls are parsed and validated after generation.
+
+## Next
+
+The [RL Engine Guide](rl_engine.md) covers the self-improvement strategies, [Chat API](chat.md) the interactive chat interface, and [Quantization](../advanced/quantization.md) goes deeper on `bits=`.

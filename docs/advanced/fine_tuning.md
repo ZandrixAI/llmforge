@@ -1,13 +1,14 @@
 # Fine-tuning Guide
 
-Fine-tuning is done from the CLI with the `lora` subcommand, inherited
-from mlx-lm and reworked for PyTorch. There is no `LoRATrainer`-style
-Python API today — if you saw one in older docs, it never existed in
-this codebase.
+Fine-tuning happens from the CLI, with the `lora` subcommand we
+inherited from mlx-lm and reworked for PyTorch. There is no
+`LoRATrainer`-style Python API today. If you saw one in older docs,
+it never existed in this codebase — sorry about that.
 
-Honest status: the training code is present, but we have not yet run
-and verified an end-to-end fine-tune on the PyTorch backend. Expect
-rough edges and please report what breaks.
+Honest status up front: the training code is present, but we
+haven't yet run and verified an end-to-end fine-tune on the PyTorch
+backend. Expect rough edges. If something breaks, please report it;
+that's how this gets verified.
 
 ## Install the training extras
 
@@ -30,18 +31,19 @@ llmforge lora \
   --learning-rate 1e-5
 ```
 
-`--fine-tune-type` accepts `lora`, `dora`, and `full`. `--data` is a
-directory with `train.jsonl` / `valid.jsonl` / `test.jsonl` files, or
-a Hugging Face dataset name. Other options include `--num-layers`
-(default 16, `-1` for all), `--optimizer` (`adam`, `adamw`, `muon`,
-`sgd`, `adafactor`), `--mask-prompt`, `--steps-per-report`, and
-`--steps-per-eval`. A YAML config file is also supported; see
-`llmforge lora --help` and `CONFIG_DEFAULTS` in `llmforge/lora.py` for
-the keys and defaults.
+`--fine-tune-type` accepts `lora`, `dora`, and `full`. For `--data`,
+give it either a directory with `train.jsonl` / `valid.jsonl` /
+`test.jsonl` files, or a Hugging Face dataset name. The other
+options you'll probably touch: `--num-layers` (default 16, `-1` for
+all), `--optimizer` (`adam`, `adamw`, `muon`, `sgd`, `adafactor`),
+`--mask-prompt`, `--steps-per-report`, and `--steps-per-eval`.
+There's YAML config support too. `llmforge lora --help` and
+`CONFIG_DEFAULTS` in `llmforge/lora.py` have the full list of keys
+and defaults, and they're more reliable than this page.
 
 ## Use a trained adapter
 
-Pass the adapter directory when loading a model:
+Once you've trained one, pass the adapter directory when loading:
 
 ```bash
 llmforge generate --model Qwen/Qwen3-0.6B \
@@ -59,6 +61,7 @@ llmforge fuse --help
 ```
 
 `llmforge fuse` merges adapter weights into a model and can save or
-upload the result. See `llmforge/LORA.md` in the repo for the longer
-inherited LoRA notes — some of those still describe the mlx-lm era, so
-trust `--help` output over that file where they disagree.
+upload the result. There's also `llmforge/LORA.md` in the repo with
+the longer inherited LoRA notes. Fair warning: parts of that file
+still describe the mlx-lm era, so where it and `--help` disagree,
+trust `--help`.

@@ -2,28 +2,24 @@
 
 ![LLMForge](assets/banner.svg)
 
-[![GitHub stars](https://img.shields.io/github/stars/ZandrixAI/llmforge?style=flat)](https://github.com/ZandrixAI/llmforge/stargazers)
-[![Last commit](https://img.shields.io/github/last-commit/ZandrixAI/llmforge)](https://github.com/ZandrixAI/llmforge/commits/main)
+[![GitHub stars](https://img.shields.io/github/stars/ZandrixLabs/llmforge?style=flat)](https://github.com/ZandrixLabs/llmforge/stargazers)
+[![Last commit](https://img.shields.io/github/last-commit/ZandrixLabs/llmforge)](https://github.com/ZandrixLabs/llmforge/commits/main)
 [![Python](https://img.shields.io/badge/python-3.10%2B-blue)](pyproject.toml)
 [![License](https://img.shields.io/badge/license-LLMForge%20Commercial-orange)](LICENSE)
 
-**LLMForge** is a Python package for text generation and reinforcement learning self-improvement with large language models. Built on PyTorch, it supports CPU, GPU (CUDA), MPS (Apple Silicon), and TPU devices.
+LLMForge runs Hugging Face language models on PyTorch — CPU, CUDA, Apple MPS, or TPU — and adds an RL self-improvement layer on top for people who want the model to critique and revise its own output. You can use it from Python, from the `llmforge` command line, or through its HTTP server.
 
-A note on where this came from: LLMForge started as a clone of [mlx-lm](https://github.com/ml-explore/mlx-lm) by the MLX community and the Apple MLX team. I took that codebase and reworked it to run on PyTorch across CPU, GPU, MPS, and TPU, instead of only on Apple Silicon. A lot of the structure and model code traces back to mlx-lm, so credit where it's due — see [ACKNOWLEDGMENTS.md](ACKNOWLEDGMENTS.md) and [NOTICE.md](NOTICE.md).
+Where this came from, up front: LLMForge started as a clone of [mlx-lm](https://github.com/ml-explore/mlx-lm) by the MLX community and the Apple MLX team. We reworked that codebase to run on PyTorch across CPU, GPU, MPS, and TPU, instead of only on Apple Silicon. A lot of the structure and model code still traces back to mlx-lm, so credit where it's due — see [ACKNOWLEDGMENTS.md](ACKNOWLEDGMENTS.md) and [NOTICE.md](NOTICE.md).
 
-## Key Features
+## What it does
 
-- **Multi-Device Support**: Run models on CPU, CUDA GPUs, Apple MPS, or TPU with automatic device detection
-- **Streaming**: run a model under a memory budget (`memory_budget=8.0`, float GB of the selected device's memory — system RAM on CPU, VRAM on CUDA, MPS unified memory, TPU HBM) with weights streamed from disk through an LRU cache on that device — MoE experts (Granite MoE, OLMoE) or dense Qwen2/Qwen3 transformer layers, all verified on real checkpoints on CPU — streamed MMLU answers matched resident 570/570, see docs/guides/benchmarks.md; CUDA/MPS/TPU streaming is implemented but not yet verified on hardware (see the demo below)
-- **Quantization & Offloading**: 4/8-bit weight quantization (`bits=`) and layer offloading options for larger models. These paths exist in code but are not benchmarked yet
-- **RL Self-Improvement**: Improve outputs without fine-tuning using:
-  - Self-critique (model critiques its own output)
-  - Best-of-N sampling (generate N candidates, pick the best)
-  - Iterative refinement (critique → improve → repeat)
-  - Chain-of-thought verification
-- **Streaming Generation**: Real-time token streaming with stop word support
-- **Hugging Face Integration**: Easily use thousands of LLMs from the Hugging Face Hub
-- **Thinking Filter**: Filter model's internal reasoning (`<think>` / `</think>` tags)
+Device handling is automatic unless you pin it with `device=`. Models come straight from the Hugging Face Hub, chat templates and tokenizers included. Generation can stream token by token, with stop words, and there's a thinking filter that strips `<think>` / `</think>` blocks out of the output if you don't want the model's reasoning in your text.
+
+The part we've spent the most time on lately is running models that don't fit in memory. Pass `memory_budget=8.0` — a float, in GB of the selected device's memory, so system RAM on CPU, VRAM on CUDA, MPS unified memory, TPU HBM — and weights stream from disk through an LRU cache on that device instead of loading resident. That covers MoE experts (Granite MoE, OLMoE) and dense Qwen2/Qwen3 transformer layers. On CPU this is verified on real checkpoints: streamed MMLU answers matched resident 570/570 (docs/guides/benchmarks.md). CUDA/MPS/TPU streaming is implemented but not yet verified on hardware, and we'd rather say that plainly than imply otherwise. There's a worked example with numbers further down.
+
+Quantization is there too: 4/8-bit weights via `bits=`, plus layer offloading for larger models. Those paths exist in code but aren't benchmarked yet, so treat the streaming numbers below as the ones we've actually measured.
+
+The RL engine doesn't fine-tune anything. It generates, scores the output, and tries to do better — self-critique, best-of-N sampling, iterative refinement (critique → improve → repeat), chain-of-thought verification. Whether that's worth the extra tokens depends on the task. For a quick answer it usually isn't; for something you'd otherwise re-prompt three times, it can be.
 
 ## Installation
 
@@ -53,7 +49,7 @@ so no extra step is needed there.
 Or install from source if you want the latest code:
 
 ```sh
-git clone https://github.com/ZandrixAI/llmforge.git
+git clone https://github.com/ZandrixLabs/llmforge.git
 cd llmforge
 pip install -e .
 ```
@@ -61,7 +57,7 @@ pip install -e .
 Either way the import name and CLI stay the same: `import llmforge`
 and the `llmforge` command.
 
-### Check your environment
+If something looks off after installing, start here:
 
 ```sh
 llmforge doctor          # versions, installed deps, detected devices
@@ -71,7 +67,7 @@ llmforge doctor --json   # same report as JSON (handy for bug reports)
 `doctor`, `--help` and `--version` work even before the heavy runtime
 dependencies (torch, transformers) are installed.
 
-## Quick Start
+## Quick start
 
 ### Python API
 
@@ -89,7 +85,7 @@ response = engine.generate(
 print(response)
 ```
 
-### RL Self-Improvement
+### RL self-improvement
 
 ```python
 from llmforge import RLEngine
@@ -126,7 +122,7 @@ messages = [
 print(engine.chat(messages, max_tokens=50))
 ```
 
-### Command Line
+### Command line
 
 ```bash
 # Generate text
@@ -228,9 +224,9 @@ trade: every token re-reads the evicted layers, so on this VM it ran
 5.76 s/token at 1.41 GiB peak RSS against 0.61 s/token and 1.79 GiB
 resident. See the guide above for the full table.
 
-## Configuration Options
+## Configuration
 
-### Device Selection
+Device selection is one argument. Leave it out and we detect what's available; set it when you want to force a particular device — or when detection picks something you didn't mean.
 
 ```python
 from llmforge import InferenceEngine
@@ -244,7 +240,7 @@ engine = InferenceEngine("Qwen/Qwen3-0.6B", device="mps")     # Apple Silicon
 engine = InferenceEngine("Qwen/Qwen3-0.6B", device="cpu")    # CPU
 ```
 
-### Quantization & Offloading
+Quantization and offloading, for models that are too big to load as-is. As noted above, these aren't benchmarked yet.
 
 ```python
 from llmforge import InferenceEngine
@@ -263,7 +259,7 @@ engine = InferenceEngine.from_pretrained(
 )
 ```
 
-### Generation Parameters
+Generation parameters are the usual ones:
 
 ```python
 response = engine.generate(
@@ -276,7 +272,9 @@ response = engine.generate(
 #   llmforge generate --help   (--top-p, --top-k, --min-p, --seed, ...)
 ```
 
-## Architecture
+## How the code is laid out
+
+Roughly, `BaseEngine` handles the shared work and the two engines build on it:
 
 ```
 BaseEngine
@@ -301,44 +299,27 @@ BaseEngine
 
 ## Requirements
 
-- Python 3.10+
-- PyTorch 2.0+
-- transformers 5.0+
-- Additional dependencies listed in `pyproject.toml`
+Python 3.10+, PyTorch 2.0+, transformers 5.0+. The rest is in `pyproject.toml`.
 
 ## Examples
 
-Start with [`examples/quickstart.py`](examples/quickstart.py), then see
-the `tests/` directory for more example scripts:
-
-- `quick_run.py` - Basic inference
-- `test_engine.py` - Full engine API test
-- `test_rl.py` - RL self-improvement demo
-- `test_devices.py` - Multi-device support
-- `test_quant_offload.py` - Quantization and offloading
+Start with [`examples/quickstart.py`](examples/quickstart.py). There are more scripts under `tests/` — `quick_run.py` for basic inference, `test_engine.py` and `test_rl.py` for the engine and RL APIs, `test_devices.py`, and `test_quant_offload.py`.
 
 ## Acknowledgements
 
 LLMForge started as a clone of [mlx-lm](https://github.com/ml-explore/mlx-lm) and was built from it. The MLX community and the Apple MLX team did the original work on inference code and model implementations for Apple Silicon; this project ports that foundation to PyTorch so it runs on more hardware. Thank you to everyone who built and maintains mlx-lm.
 
-Specifically, we acknowledge:
-
-- **MLX-LM Community**: The upstream project LLMForge was cloned from — foundational inference code and model implementations
-- **Apple MLX Team**: For creating the MLX framework mlx-lm is built on
-- **Hugging Face**: For the Transformers library and model hub integration
-- **PyTorch Team**: For the underlying deep learning framework
-- **MLX Community**: For the extensive collection of optimized models in the [MLX Community](https://huggingface.co/mlx-community) Hub
-- **NLTK Project**: For natural language processing tools used in quality scoring
-- All contributors to open-source LLM research and tooling
+Thanks also to Hugging Face for Transformers and the model hub, the PyTorch team, the [MLX Community](https://huggingface.co/mlx-community) for its collection of optimized models, and the NLTK project, which we use in quality scoring. And to everyone else contributing to open-source LLM tooling — a lot of this only works because that work is public.
 
 ## License
 
-This project is licensed under the **LLMForge Commercial License** - see the [LICENSE](LICENSE) file for details. Portions derived from mlx-lm remain under its MIT license; see [NOTICE.md](NOTICE.md).
+This project is licensed under the LLMForge Commercial License — see the [LICENSE](LICENSE) file for the actual terms. Portions derived from mlx-lm remain under its MIT license; see [NOTICE.md](NOTICE.md).
 
-This license allows you to:
-- ✅ Use for personal or commercial purposes
-- ✅ Modify and create derivative works
-- ✅ Re-sell the software
+In short, the license allows you to:
+
+- use it for personal or commercial purposes
+- modify it and create derivative works
+- re-sell the software
 
 With the condition that if you redistribute or sell the software, you must include prominent acknowledgment: "This product includes LLMForge technology by ZandrixAI".
 
@@ -355,9 +336,7 @@ You may not use the name "LLMForge" or "ZandrixAI" as part of your own product n
 
 ## Contributing
 
-Contributions are welcome! Please read [CONTRIBUTING.md](CONTRIBUTING.md),
-then submit a Pull Request. The lightweight test suite runs without torch
-or model downloads:
+Contributions are welcome. Please read [CONTRIBUTING.md](CONTRIBUTING.md) first, then send a pull request. The lightweight test suite runs without torch or model downloads:
 
 ```sh
 python -m unittest discover -s tests
@@ -375,6 +354,6 @@ If you use LLMForge in your research, please cite:
   title = {LLMForge: LLM Inference and RL Self-Improvement Engine},
   author = {LLMForge Contributors},
   year = {2025},
-  url = {https://github.com/ZandrixAI/llmforge}
+  url = {https://github.com/ZandrixLabs/llmforge}
 }
 ```

@@ -1,6 +1,8 @@
 # InferenceEngine API
 
-`InferenceEngine` extends `BaseEngine` with generation and chat support.
+`InferenceEngine` is the one most people use. It extends
+`BaseEngine` — same constructor arguments, see that page — and adds
+generation and chat on top.
 
 ## Class Definition
 
@@ -31,9 +33,11 @@ def generate(
 ) -> str
 ```
 
-Plain text generation.
+Plain text in, plain text out. No chat template involved; if your
+model expects one, use `chat()` below instead, or you'll get odd
+output and it'll look like the model's fault.
 
-**Parameters:**
+Parameters:
 
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
@@ -41,7 +45,7 @@ Plain text generation.
 | `max_tokens` | int | 128 | Maximum tokens to generate |
 | `temperature` | float | 0.7 | Sampling temperature (0=greedy) |
 
-**Returns:** Generated text string.
+Returns: Generated text string.
 
 ### chat()
 
@@ -55,9 +59,11 @@ def chat(
 ) -> str
 ```
 
-Chat format generation using tokenizer's chat template.
+Chat-style generation. We format `messages` with the tokenizer's
+own chat template, so what the model sees depends on that template,
+not on anything hardcoded here.
 
-**Parameters:**
+Parameters:
 
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
@@ -66,7 +72,7 @@ Chat format generation using tokenizer's chat template.
 | `temperature` | float | 0.7 | Sampling temperature |
 | `enable_thinking` | bool | False | Enable reasoning mode |
 
-**Returns:** Response text string.
+Returns: Response text string.
 
 ### _sample_token()
 
@@ -78,13 +84,15 @@ def _sample_token(
 ) -> int
 ```
 
-Sample next token from logits.
+Pick the next token from a logits tensor. Internal, really, but it's
+documented because people do reach for it when writing their own
+generation loop.
 
-**Parameters:**
+Parameters:
 
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
 | `logits` | torch.Tensor | required | Model output logits |
 | `temperature` | float | 1.0 | Sampling temperature |
 
-**Returns:** Sampled token ID.
+Returns: Sampled token ID.

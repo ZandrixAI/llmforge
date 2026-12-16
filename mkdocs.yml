@@ -3,12 +3,12 @@
 site_name: LLMForge
 site_description: LLM Inference and RL Self-Improvement Engine - Built on PyTorch
 site_author: LLMForge Contributors
-site_url: https://ZandrixAI.github.io/llmforge/
+site_url: https://ZandrixLabs.github.io/llmforge/
 
-repo_name: ZandrixAI/llmforge
-repo_url: https://github.com/ZandrixAI/llmforge
+repo_name: ZandrixLabs/llmforge
+repo_url: https://github.com/ZandrixLabs/llmforge
 
-copyright: "Copyright &copy; 2026 ZandrixAI"
+copyright: "Copyright &copy; 2026 Zandrix"
 
 # Extra CSS
 extra_css:
