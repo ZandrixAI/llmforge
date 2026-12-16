@@ -98,14 +98,18 @@ class BaseEngine:
         offload: bool = False,
         memory_budget: Optional[float] = None,
         expert_cache: Optional[float] = None,
+        group_size: int = 64,
     ):
         """
         Args:
             model_name: HuggingFace model name or local path
             device: "cuda", "cpu", "mps", "tpu", "auto", or None (auto-detect)
             tensor_parallel: Auto-shard across GPU + CPU if model too large
-            bits: Quantization bits (16=full, 8=INT8, 4=INT4).
-                  4-bit reduces size by 4x (400B model → ~100GB, fits in RAM+disk)
+            bits: Quantization bits (16=full precision, 8=INT8,
+                  4=INT4 group-wise quantized linear layers, quantized
+                  during load so peak RAM never holds the full float
+                  model). Anything else is an error.
+            group_size: Quantization group size for bits < 16.
             offload: Enable layer offloading (layers move GPU↔CPU on-the-fly)
             memory_budget: Memory budget as a float in GB (e.g. 8.0).
                 Passing it selects the separate expert-streaming load
@@ -113,6 +117,14 @@ class BaseEngine:
             expert_cache: Expert cache size as a float in GB; only
                 applies together with memory_budget.
         """
+        # Validate bits before device checks or any download: an
+        # unsupported value must error, never silently load dense.
+        from llmforge.quant_module import validate_bits, validate_group_size
+
+        validate_bits(bits)
+        validate_group_size(group_size)
+        self.bits = bits
+        self.group_size = group_size
         self.model_name = model_name
         self.device = _validate_device(device) if device else _detect_device()
         self.memory_budget = memory_budget
@@ -157,13 +169,10 @@ class BaseEngine:
             tokenizer_config={"trust_remote_code": True},
             memory_budget=memory_budget,
             expert_cache=expert_cache,
+            bits=bits,
+            group_size=group_size,
         )
         self.model.eval()
-
-        if bits < 16:
-            from llmforge.quant_module import quantize_model
-
-            self.model = quantize_model(self.model, bits=bits)
 
         model_bytes = sum(
             p.element_size() * p.nelement() for p in self.model.parameters()
@@ -213,6 +222,13 @@ class BaseEngine:
 
         self.model = self.model.to(self.device)
         self.model_params = sum(p.numel() for p in self.model.parameters())
+        from llmforge.quant_module import QuantizedLinear
+
+        self.model_params += sum(
+            module.in_features * module.out_features
+            for module in self.model.modules()
+            if isinstance(module, QuantizedLinear)
+        )
         if streaming:
             # Expert weights live on disk, not in parameters().
             info = self.model.streaming_info
@@ -297,6 +313,7 @@ class BaseEngine:
         use_accelerate: bool = False,
         memory_budget: Optional[float] = None,
         expert_cache: Optional[float] = None,
+        group_size: int = 64,
     ):
         """
         Load any model (including 400B-500B param models) with automatic
@@ -307,8 +324,13 @@ class BaseEngine:
             engine = BaseEngine.from_pretrained("meta-llama/Llama-3-405B", bits=4)
 
             # Use Accelerate for 100B+ models needing disk offloading
-            engine = BaseEngine.from_pretrained("meta-llama/Llama-3-70B", bits=4, use_accelerate=True)
+            engine = BaseEngine.from_pretrained("meta-llama/Llama-3-70B", bits=16, offload=False, use_accelerate=True)
         """
+        from llmforge.quant_module import validate_bits, validate_group_size
+
+        if bits is not None:
+            validate_bits(bits)
+        validate_group_size(group_size)
         if memory_budget is not None or expert_cache is not None:
             if use_accelerate:
                 raise ValueError(
@@ -322,18 +344,34 @@ class BaseEngine:
                 offload=False if offload is None else offload,
                 memory_budget=memory_budget,
                 expert_cache=expert_cache,
+                group_size=group_size,
             )
         if bits is None:
             bits = 4
         if offload is None:
             offload = True
         if use_accelerate:
+            if bits != 16:
+                raise ValueError(
+                    "use_accelerate=True does not support bits < 16 "
+                    "quantization yet; pass bits=16 or load without "
+                    "use_accelerate so weights quantize during load."
+                )
+            if offload:
+                raise ValueError(
+                    "use_accelerate=True already shards/offloads the "
+                    "model; pass offload=False with it."
+                )
             from llmforge.offload import AccelerateOffload
 
             model, tokenizer = AccelerateOffload.load_model(model_name)
             engine = cls.__new__(cls)
             engine.model_name = model_name
-            engine.device = device or _detect_device()
+            engine.device = _validate_device(device) if device else _detect_device()
+            engine.bits = bits
+            engine.group_size = group_size
+            engine.memory_budget = None
+            engine.expert_cache = None
             engine.model = model
             engine.tokenizer = tokenizer
             engine.model_params = sum(p.numel() for p in model.parameters())
@@ -342,4 +380,7 @@ class BaseEngine:
             print(f"[llmforge] Model: {model_name} (Accelerate auto-sharded)")
             return engine
 
-        return cls(model_name, device=device, bits=bits, offload=offload)
+        return cls(
+            model_name, device=device, bits=bits, offload=offload,
+            group_size=group_size,
+        )

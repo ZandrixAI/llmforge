@@ -1,153 +1,329 @@
 """
-LLMForge - 4-bit Quantization Module
-Reduces model size by 4x-8x to fit massive models in limited memory.
+Group-wise affine weight quantization for linear layers (bits=4/8).
+
+Weights are stored packed (4-bit: two values per byte; 8-bit: one byte
+per value) with a float16 scale and minimum per group of ``group_size``
+consecutive input features in each output row. A group reconstructs as
+``q * scale + minimum`` with ``q`` in ``[0, 2**bits - 1]``, so the
+stored range always covers the group's actual [min, max] -- including
+one-signed groups, where a clamped zero-point used to shift every
+weight. The last group may be short when ``in_features`` is not a
+multiple of ``group_size``; packing is per row, so odd ``in_features``
+cannot shift later rows.
+
+Forward dequantizes into a transient tensor and drops it; nothing
+float-sized is cached on the layer, so resident memory stays at the
+packed size between forwards. (One layer's dequantized weight exists
+briefly during its matmul -- that is the honest peak cost of this
+implementation; there is no fused dequant+matmul kernel yet.)
 
 Usage:
     from llmforge.quant_module import quantize_model
 
-    model = quantize_model(model, bits=4)   # 4x smaller
-    model = quantize_model(model, bits=8)   # 2x smaller
+    model = quantize_model(model, bits=4)   # ~4x smaller weights
+    model = quantize_model(model, bits=8)   # ~2x smaller weights
 """
 
 import math
+from collections import Counter
 
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
+SUPPORTED_BITS = (4, 8, 16)
+DEFAULT_GROUP_SIZE = 64
 
-class Linear4Bit(nn.Module):
-    """4-bit quantized linear layer with per-row scaling."""
 
-    def __init__(self, in_features: int, out_features: int, bias: bool = True):
+def validate_bits(bits) -> int:
+    """Return ``bits`` if supported, else raise a clear ValueError.
+
+    Call this before downloading or loading anything: an unsupported
+    value must never degrade into a silent no-op that still claims
+    quantization happened.
+    """
+    if isinstance(bits, bool) or not isinstance(bits, int) or bits not in SUPPORTED_BITS:
+        raise ValueError(
+            f"bits must be one of {SUPPORTED_BITS} (16 = full precision, "
+            f"8 = INT8, 4 = INT4); got {bits!r}."
+        )
+    return bits
+
+
+def validate_group_size(group_size) -> int:
+    if (
+        isinstance(group_size, bool)
+        or not isinstance(group_size, int)
+        or group_size <= 0
+    ):
+        raise ValueError(
+            f"group_size must be a positive int (e.g. 64 or 128); "
+            f"got {group_size!r}."
+        )
+    return group_size
+
+
+def _num_groups(in_features: int, group_size: int) -> int:
+    return math.ceil(in_features / group_size)
+
+
+def quantize_weight(tensor: torch.Tensor, bits: int, group_size: int = DEFAULT_GROUP_SIZE):
+    """Quantize a 2D weight tensor.
+
+    Returns ``(packed, scales, minimums)``: packed uint8 of shape
+    ``(out, ceil(in / 2))`` for bits=4 or ``(out, in)`` for bits=8,
+    and float16 scales/minimums of shape ``(out, num_groups)``.
+    Quantization uses the float16-rounded scale/minimum, so what is
+    stored is exactly what dequantization reconstructs from.
+    """
+    validate_bits(bits)
+    if bits == 16:
+        raise ValueError("quantize_weight needs bits=4 or 8; bits=16 is full precision.")
+    validate_group_size(group_size)
+    if tensor.ndim != 2:
+        raise ValueError(f"expected a 2D weight tensor, got shape {tuple(tensor.shape)}")
+    out_features, in_features = tensor.shape
+    levels = (1 << bits) - 1
+    n_groups = _num_groups(in_features, group_size)
+    padded_in = n_groups * group_size
+
+    w = tensor.detach().to(torch.float32)
+    if padded_in != in_features:
+        # Pad with each row's last value so the short final group keeps
+        # its true min/max; padded columns are sliced off on dequant.
+        w = F.pad(w, (0, padded_in - in_features), mode="replicate")
+    grouped = w.reshape(out_features, n_groups, group_size)
+    minimums = grouped.amin(dim=-1)
+    maximums = grouped.amax(dim=-1)
+    scales = (maximums - minimums) / levels
+    # Constant groups get scale 0 and q=0, reconstructing the constant
+    # exactly from the stored minimum.
+    scales16 = scales.to(torch.float16)
+    minimums16 = minimums.to(torch.float16)
+    # Quantize against the values that will actually be stored.
+    scale32 = scales16.to(torch.float32)
+    min32 = minimums16.to(torch.float32)
+    safe_scale = torch.where(scale32 == 0, torch.ones_like(scale32), scale32)
+    q = grouped.sub(min32.unsqueeze(-1)).div_(safe_scale.unsqueeze(-1))
+    q = q.round_().clamp_(0, levels).reshape(out_features, padded_in)[:, :in_features]
+    q = q.to(torch.uint8)
+    if bits == 8:
+        packed = q
+    else:
+        if in_features % 2:
+            q = F.pad(q, (0, 1))
+        packed = q[:, 0::2] | (q[:, 1::2] << 4)
+    return packed.contiguous(), scales16.contiguous(), minimums16.contiguous()
+
+
+class QuantizedLinear(nn.Module):
+    """Linear layer with group-wise affine quantized weights.
+
+    Buffers: ``weight_packed`` (uint8), ``weight_scales`` and
+    ``weight_mins`` (float16, per row/group). No dequantized weight is
+    retained after forward.
+    """
+
+    def __init__(
+        self,
+        in_features: int,
+        out_features: int,
+        bias: bool = True,
+        bits: int = 4,
+        group_size: int = DEFAULT_GROUP_SIZE,
+        bias_dtype: torch.dtype = torch.float32,
+    ):
         super().__init__()
+        validate_bits(bits)
+        if bits == 16:
+            raise ValueError("QuantizedLinear needs bits=4 or 8; use nn.Linear for bits=16.")
+        validate_group_size(group_size)
+        if in_features <= 0 or out_features <= 0:
+            raise ValueError(
+                f"in_features/out_features must be positive; got "
+                f"{in_features}/{out_features}."
+            )
         self.in_features = in_features
         self.out_features = out_features
-
-        # Pack 2 INT4 values per byte
-        n_packed = math.ceil(in_features * out_features / 2)
-        self.register_buffer("weight_packed", torch.zeros(n_packed, dtype=torch.uint8))
+        self.bits = bits
+        self.group_size = group_size
+        packed_in = math.ceil(in_features / 2) if bits == 4 else in_features
         self.register_buffer(
-            "weight_scales", torch.zeros(out_features, dtype=torch.float16)
+            "weight_packed", torch.zeros(out_features, packed_in, dtype=torch.uint8)
+        )
+        n_groups = _num_groups(in_features, group_size)
+        self.register_buffer(
+            "weight_scales", torch.zeros(out_features, n_groups, dtype=torch.float16)
         )
         self.register_buffer(
-            "weight_zeros", torch.zeros(out_features, dtype=torch.float16)
+            "weight_mins", torch.zeros(out_features, n_groups, dtype=torch.float16)
         )
-        self._weight = None
-
         if bias:
-            self.bias = nn.Parameter(torch.zeros(out_features, dtype=torch.float32))
+            self.bias = nn.Parameter(torch.zeros(out_features, dtype=bias_dtype))
         else:
-            self.bias = None
+            self.register_parameter("bias", None)
 
-    def _unpack(self):
-        """Unpack INT4 weights to float16."""
-        if self._weight is not None:
-            return self._weight
-
-        packed = self.weight_packed
-        lo = (packed & 0xF).to(torch.float16)
-        hi = ((packed >> 4) & 0xF).to(torch.float16)
-        interleaved = torch.stack([lo, hi], dim=-1).reshape(-1)
-        unpacked = interleaved[: self.out_features * self.in_features].reshape(
-            self.out_features, self.in_features
+    @classmethod
+    def from_linear(cls, linear: nn.Linear, bits: int = 4,
+                    group_size: int = DEFAULT_GROUP_SIZE):
+        layer = cls(
+            linear.in_features,
+            linear.out_features,
+            bias=linear.bias is not None,
+            bits=bits,
+            group_size=group_size,
+            bias_dtype=linear.bias.dtype if linear.bias is not None else torch.float32,
         )
+        packed, scales, minimums = quantize_weight(linear.weight.data, bits, group_size)
+        device = linear.weight.device
+        layer.weight_packed = packed.to(device)
+        layer.weight_scales = scales.to(device)
+        layer.weight_mins = minimums.to(device)
+        if linear.bias is not None:
+            with torch.no_grad():
+                layer.bias.copy_(linear.bias.data)
+        return layer
 
-        # Dequantize per-row: weight = scale * (unpacked - zero)
-        self._weight = (
-            self.weight_scales.unsqueeze(1)
-            * (unpacked - self.weight_zeros.unsqueeze(1))
-        ).to(torch.float32)
-        return self._weight
+    def load_quantized_weight(self, tensor: torch.Tensor) -> None:
+        """Quantize a float weight tensor into this layer's buffers."""
+        if tuple(tensor.shape) != (self.out_features, self.in_features):
+            raise ValueError(
+                f"weight shape {tuple(tensor.shape)} does not match layer "
+                f"({self.out_features}, {self.in_features})"
+            )
+        packed, scales, minimums = quantize_weight(tensor, self.bits, self.group_size)
+        # Buffers may still be on the meta device when quantizing
+        # during load; assigning the real tensors materializes them.
+        for name, value in (
+            ("weight_packed", packed),
+            ("weight_scales", scales),
+            ("weight_mins", minimums),
+        ):
+            buffer = getattr(self, name)
+            setattr(self, name,
+                    value if buffer.device.type == "meta" else value.to(buffer.device))
+
+    def dequantize(self, dtype: torch.dtype = torch.float32) -> torch.Tensor:
+        """Reconstruct the float weight. Transient: caller owns it."""
+        packed = self.weight_packed
+        if self.bits == 4:
+            # Per-row packing: low nibble is the even column, high
+            # nibble the odd column of the same row.
+            q = torch.stack([packed & 0xF, (packed >> 4) & 0xF], dim=-1)
+            q = q.reshape(self.out_features, -1)[:, : self.in_features]
+        else:
+            q = packed
+        n_groups = self.weight_scales.shape[1]
+        padded_in = n_groups * self.group_size
+        if padded_in != self.in_features:
+            q = F.pad(q, (0, padded_in - self.in_features))
+        grouped = q.reshape(self.out_features, n_groups, self.group_size)
+        # Math in the requested dtype (bf16 for bf16 checkpoints):
+        # the stored scale/minimum are float16, so this loses nothing
+        # the storage kept, and avoids float32 transient copies.
+        weight = grouped.to(dtype)
+        weight.mul_(self.weight_scales.to(dtype).unsqueeze(-1))
+        weight.add_(self.weight_mins.to(dtype).unsqueeze(-1))
+        weight = weight.reshape(self.out_features, padded_in)[:, : self.in_features]
+        return weight.contiguous()
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        weight = self._unpack()
-        # Dequantized weight is float32; activations may be bf16/fp16
-        # now that checkpoints keep their storage dtype.
-        return F.linear(x.to(weight.dtype), weight, self.bias).to(x.dtype)
+        dtype = x.dtype if x.is_floating_point() else torch.float32
+        weight = self.dequantize(dtype)
+        bias = self.bias.to(dtype) if self.bias is not None else None
+        return F.linear(x.to(dtype), weight, bias)
 
     def extra_repr(self):
-        return f"in={self.in_features}, out={self.out_features}, bits=4"
+        return (
+            f"in_features={self.in_features}, out_features={self.out_features}, "
+            f"bits={self.bits}, group_size={self.group_size}, "
+            f"bias={self.bias is not None}"
+        )
 
 
-def _quantize_tensor_int4(tensor: torch.Tensor):
+class Linear4Bit(QuantizedLinear):
+    """4-bit quantized linear layer (group-wise affine)."""
+
+    def __init__(self, in_features: int, out_features: int, bias: bool = True,
+                 group_size: int = DEFAULT_GROUP_SIZE):
+        super().__init__(in_features, out_features, bias=bias, bits=4,
+                         group_size=group_size)
+
+
+class Linear8Bit(QuantizedLinear):
+    """8-bit quantized linear layer (group-wise affine)."""
+
+    def __init__(self, in_features: int, out_features: int, bias: bool = True,
+                 group_size: int = DEFAULT_GROUP_SIZE):
+        super().__init__(in_features, out_features, bias=bias, bits=8,
+                         group_size=group_size)
+
+
+def _module_bytes(model: nn.Module) -> int:
+    total = sum(p.nelement() * p.element_size() for p in model.parameters())
+    total += sum(b.nelement() * b.element_size() for b in model.buffers())
+    return total
+
+
+def quantize_model(model: nn.Module, bits: int = 4,
+                   group_size: int = DEFAULT_GROUP_SIZE):
+    """Replace every ``nn.Linear`` in ``model`` with a quantized layer.
+
+    In place; returns the model (or the new layer if ``model`` itself
+    is a Linear). Embeddings, norms and other non-Linear weights are
+    left at full precision. ``bits=16`` is full precision and returns
+    the model unchanged; anything outside (4, 8, 16) is an error.
+
+    Note this quantizes a model that is already loaded, so peak RAM
+    during the call still includes each original layer until it is
+    replaced. ``InferenceEngine(bits=...)`` quantizes during load
+    instead and never holds the full float model (see utils.load).
     """
-    Quantize a float tensor to INT4 with per-row scales/zeros.
-    Returns: (packed, scales, zeros)
-    """
-    out_features, in_features = tensor.shape
+    validate_bits(bits)
+    validate_group_size(group_size)
+    if bits == 16:
+        print("[quant] bits=16 is full precision; model left unchanged.")
+        return model
+    if isinstance(model, nn.Linear):
+        return QuantizedLinear.from_linear(model, bits=bits, group_size=group_size)
 
-    # Find min/max per row
-    min_vals = tensor.min(dim=-1).values
-    max_vals = tensor.max(dim=-1).values
-
-    # Compute scale and zero-point
-    range_vals = max_vals - min_vals
-    range_vals = torch.where(range_vals == 0, torch.ones_like(range_vals), range_vals)
-    scales = range_vals / 15.0
-    scales = torch.where(scales == 0, torch.ones_like(scales), scales)
-    zeros = (-min_vals / scales).round().clamp(0, 15).to(torch.float16)
-
-    # Quantize to [0, 15]
-    quantized = (
-        ((tensor / scales.unsqueeze(1)) + zeros.unsqueeze(1))
-        .round()
-        .clamp(0, 15)
-        .to(torch.uint8)
-    )
-
-    # Pack 2 values per byte
-    if in_features % 2 != 0:
-        quantized = F.pad(quantized, (0, 1))
-    lo = quantized[:, ::2]
-    hi = quantized[:, 1::2]
-    packed = (lo | (hi << 4)).reshape(-1)
-
-    return packed, scales.to(torch.float16), zeros
-
-
-def quantize_model(model: nn.Module, bits: int = 4):
-    """
-    Quantize all linear layers in a model to lower precision.
-    4-bit: ~4x smaller. 8-bit: ~2x smaller.
-    """
-    total_params = sum(p.nelement() for p in model.parameters())
-    original_bytes = sum(p.nelement() * p.element_size() for p in model.parameters())
+    original_bytes = _module_bytes(model)
+    # A Linear whose weight is tied to another parameter (usually
+    # lm_head tied to the embedding) is left alone: the shared float
+    # weight stays resident either way, so quantizing it would save
+    # no memory and only lose quality.
+    tied_ids = {pid for pid, n in Counter(id(p) for _, p in model.named_parameters(remove_duplicate=False)).items() if n > 1}
+    # Snapshot names only: holding module references would keep every
+    # original float weight alive until the whole model is done.
+    names = [name for name, module in model.named_modules()
+             if isinstance(module, nn.Linear)]
+    quantized = 0
+    skipped_tied = 0
+    for name in names:
+        parent_name, _, child_name = name.rpartition(".")
+        parent = model.get_submodule(parent_name) if parent_name else model
+        module = getattr(parent, child_name)
+        if not isinstance(module, nn.Linear):
+            continue
+        if id(module.weight) in tied_ids:
+            skipped_tied += 1
+            continue
+        setattr(parent, child_name,
+                QuantizedLinear.from_linear(module, bits=bits, group_size=group_size))
+        del module
+        quantized += 1
+    if quantized == 0:
+        raise ValueError(
+            f"bits={bits} requested but the model has no untied nn.Linear "
+            "layers to quantize; refusing to claim quantization happened."
+        )
+    new_bytes = _module_bytes(model)
+    tied_note = f" {skipped_tied} tied linear(s) left full precision." if skipped_tied else ""
     print(
-        f"[quant] Quantizing {total_params:,} params ({original_bytes / 1e9:.1f} GB) to {bits}-bit..."
-    )
-
-    quantized_count = 0
-    for name, module in list(model.named_modules()):
-        if isinstance(module, nn.Linear) and module.weight.shape[0] > 64:
-            parent_name = ".".join(name.split(".")[:-1])
-            child_name = name.split(".")[-1]
-
-            parent = model
-            for part in parent_name.split("."):
-                if part:
-                    parent = getattr(parent, part)
-
-            if bits == 4:
-                new_layer = Linear4Bit(
-                    module.in_features,
-                    module.out_features,
-                    bias=module.bias is not None,
-                )
-                packed, scales, zeros = _quantize_tensor_int4(module.weight.data)
-                new_layer.weight_packed = packed
-                new_layer.weight_scales = scales
-                new_layer.weight_zeros = zeros
-                if module.bias is not None:
-                    new_layer.bias = nn.Parameter(module.bias.data.to(torch.float32))
-
-                setattr(parent, child_name, new_layer)
-                quantized_count += 1
-
-    new_bytes = sum(p.nelement() * p.element_size() for p in model.parameters())
-    new_bytes += sum(b.nelement() * b.element_size() for b in model.buffers())
-    print(
-        f"[quant] Quantized {quantized_count} layers, new size: {new_bytes / 1e9:.2f} GB "
-        f"({original_bytes / new_bytes:.1f}x compression)"
+        f"[quant] Quantized {quantized} linear layers to {bits}-bit "
+        f"(group_size={group_size}): {original_bytes / 1e9:.2f} GB -> "
+        f"{new_bytes / 1e9:.2f} GB of parameters+buffers "
+        f"({original_bytes / new_bytes:.2f}x). Embeddings/norms stay "
+        f"full precision.{tied_note}"
     )
     return model
