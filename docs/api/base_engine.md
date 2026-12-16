@@ -64,12 +64,12 @@ was loaded with `memory_budget`.
 ```python
 def _forward(
     self,
-    input_ids: torch.Tensor,
-    cache: dict = None
+    input_ids: torch.Tensor
 ) -> torch.Tensor
 ```
 
-Core model forward pass. Returns last-token logits.
+Single-shot forward pass, no KV cache. Returns last-token logits.
+Generation uses `generate_step` with a real prompt cache instead.
 
 ### _get_eos_ids()
 
@@ -78,14 +78,6 @@ def _get_eos_ids(self) -> set
 ```
 
 Get end-of-sequence token IDs.
-
-### _make_cache()
-
-```python
-def _make_cache(self) -> dict
-```
-
-Create a fresh KV cache for generation.
 
 ## Module Functions
 
