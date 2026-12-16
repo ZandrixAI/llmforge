@@ -285,12 +285,303 @@ def _checkpoint_dtype(weights, config):
     return max(by_bytes, key=by_bytes.get)
 
 
+class _QuantizedLoadUnsupported(Exception):
+    """bits<16 load cannot stream this checkpoint tensor-by-tensor.
+
+    The caller falls back to loading full precision and quantizing
+    after, with a printed warning -- peak RAM then includes the full
+    float model for that architecture. Never raised for a corrupt or
+    mismatched checkpoint; those errors propagate.
+    """
+
+
+def _materialize_meta_buffers(model):
+    """Recompute RoPE freq buffers meta construction left empty.
+
+    Same approach as the streaming loader; any other meta buffer
+    means this architecture cannot be built on meta, so the caller
+    falls back to the full load + quantize-after path.
+    """
+    for module in model.modules():
+        freqs = getattr(module, "_freqs", None)
+        if isinstance(freqs, torch.Tensor) and freqs.device.type == "meta":
+            dims, base = module.dims, module.base
+            module._freqs = 1.0 / (
+                base ** (torch.arange(0, dims, 2, dtype=torch.float32) / dims)
+            )
+    for name, buffer in model.named_buffers():
+        if buffer.device.type == "meta":
+            raise _QuantizedLoadUnsupported(
+                f"buffer {name} has no checkpoint value and cannot be "
+                "materialized after meta construction"
+            )
+
+
+def _load_model_quantized(model_path, config, weight_files, get_model_classes,
+                          bits, group_size, strict):
+    """Load a checkpoint quantizing each linear weight as it is read.
+
+    The model is built on the meta device (no float weights are
+    allocated), then checkpoint tensors are read one at a time:
+    linear weights are quantized immediately and the float tensor
+    dropped, everything else (embeddings, norms, biases) is assigned
+    in the checkpoint storage dtype. Peak weight RAM is therefore
+    the quantized model plus the single largest checkpoint tensor,
+    never the full float model.
+
+    Only checkpoints whose ``sanitize()`` merely drops/renames tensors
+    can stream this way; architectures that transform tensors in
+    sanitize (fusing/splitting/transposing) raise
+    _QuantizedLoadUnsupported and the caller falls back loudly.
+    """
+    from safetensors import safe_open
+
+    from .quant_module import QuantizedLinear
+
+    if config.get("quantization") or config.get("quantization_config"):
+        raise _QuantizedLoadUnsupported(
+            "checkpoint is already quantized; bits= quantization during "
+            "load only applies to full-precision checkpoints"
+        )
+    if config.get("model_file") is not None:
+        raise _QuantizedLoadUnsupported("custom model_file checkpoints")
+
+    # Tensor metadata only; no weight data is read yet.
+    _safetensors_dtypes = {
+        "F64": torch.float64, "F32": torch.float32, "F16": torch.float16,
+        "BF16": torch.bfloat16, "I64": torch.int64, "I32": torch.int32,
+        "I16": torch.int16, "I8": torch.int8, "U8": torch.uint8,
+        "BOOL": torch.bool,
+    }
+    locations = {}  # key -> (file, shape, dtype)
+    for wf in weight_files:
+        with safe_open(wf, framework="pt") as handle:
+            for key in handle.keys():
+                slice_ = handle.get_slice(key)
+                dtype = slice_.get_dtype()
+                if isinstance(dtype, str):
+                    dtype = _safetensors_dtypes.get(dtype)
+                    if dtype is None:
+                        raise _QuantizedLoadUnsupported(
+                            f"checkpoint tensor {key} has unsupported "
+                            f"dtype {slice_.get_dtype()}"
+                        )
+                locations[key] = (wf, tuple(slice_.get_shape()), dtype)
+    if not locations:
+        raise _QuantizedLoadUnsupported("no tensors in checkpoint")
+
+    by_bytes = {}
+    for _wf, shape, dtype in locations.values():
+        if dtype in _STORAGE_DTYPES:
+            numel = 1
+            for dim in shape:
+                numel *= dim
+            by_bytes[dtype] = by_bytes.get(dtype, 0) + numel * torch.empty(
+                (), dtype=dtype
+            ).element_size()
+    storage_dtype = max(by_bytes, key=by_bytes.get) if by_bytes else torch.float32
+
+    if "quantization_config" not in config:
+        text_config = config.get("text_config", {})
+        if "quantization_config" in text_config:
+            raise _QuantizedLoadUnsupported(
+                "checkpoint is already quantized (text_config)"
+            )
+
+    model_class, model_args_class = get_model_classes(config=config)
+    model_args = model_args_class.from_dict(config)
+    previous_dtype = torch.get_default_dtype()
+    torch.set_default_dtype(storage_dtype)
+    try:
+        with torch.device("meta"):
+            model = model_class(model_args)
+    except Exception as exc:
+        raise _QuantizedLoadUnsupported(
+            f"model cannot be constructed on the meta device ({exc})"
+        ) from exc
+    finally:
+        torch.set_default_dtype(previous_dtype)
+
+    # Work out which checkpoint tensor feeds each model tensor.
+    # sanitize() is probed with meta tensors: it may drop or rename
+    # keys, but if it transforms a tensor the result is a new object
+    # and tensor-by-tensor loading cannot reproduce it.
+    meta_weights = {
+        key: torch.empty(shape, dtype=dtype, device="meta")
+        for key, (_wf, shape, dtype) in locations.items()
+    }
+    identity = {id(tensor): key for key, tensor in meta_weights.items()}
+    if hasattr(model, "sanitize"):
+        try:
+            sanitized = model.sanitize(dict(meta_weights))
+        except Exception as exc:
+            raise _QuantizedLoadUnsupported(
+                f"sanitize() cannot run on tensor metadata ({exc})"
+            ) from exc
+    else:
+        sanitized = meta_weights
+    key_map = {}
+    for model_key, tensor in sanitized.items():
+        source_key = identity.get(id(tensor))
+        if source_key is None:
+            raise _QuantizedLoadUnsupported(
+                f"sanitize() transforms tensor {model_key} instead of "
+                "renaming it"
+            )
+        key_map[model_key] = source_key
+    del meta_weights, sanitized
+
+    expected = dict(model.state_dict())
+    # Tied parameters appear under several state_dict keys but the
+    # checkpoint stores one copy (sanitize drops the rest). Load the
+    # stored copy and re-tie the other names to it afterwards.
+    retie = []
+    keys_by_param = {}
+    for param_name, param in model.named_parameters(remove_duplicate=False):
+        keys_by_param.setdefault(id(param), []).append(param_name)
+    for param_keys in keys_by_param.values():
+        present = [k for k in param_keys if k in key_map]
+        if present:
+            for missing_key in param_keys:
+                if missing_key not in key_map and missing_key in expected:
+                    del expected[missing_key]
+                    retie.append((missing_key, present[0]))
+    if set(key_map) != set(expected):
+        missing = sorted(set(expected) - set(key_map))
+        unexpected = sorted(set(key_map) - set(expected))
+        if strict:
+            raise RuntimeError(
+                "Error(s) in loading state_dict: "
+                f"missing key(s): {missing[:5]}; "
+                f"unexpected key(s): {unexpected[:5]}"
+            )
+        raise _QuantizedLoadUnsupported(
+            "checkpoint keys do not match the model and strict=False"
+        )
+    for model_key, source_key in key_map.items():
+        if tuple(expected[model_key].shape) != locations[source_key][1]:
+            raise RuntimeError(
+                f"size mismatch for {model_key}: checkpoint shape "
+                f"{locations[source_key][1]} vs model shape "
+                f"{tuple(expected[model_key].shape)}"
+            )
+    del expected
+
+    # Replace untied Linear layers with quantized layers (still meta).
+    from collections import Counter
+
+    tied_ids = {
+        pid for pid, n in Counter(id(p) for _, p in model.named_parameters(remove_duplicate=False)).items() if n > 1
+    }
+    quantized_layers = {}
+    skipped_tied = 0
+    for name, module in list(model.named_modules()):
+        if not isinstance(module, nn.Linear):
+            continue
+        if id(module.weight) in tied_ids:
+            skipped_tied += 1
+            continue
+        parent_name, _, child_name = name.rpartition(".")
+        parent = model.get_submodule(parent_name) if parent_name else model
+        with torch.device("meta"):
+            layer = QuantizedLinear(
+                module.in_features,
+                module.out_features,
+                bias=module.bias is not None,
+                bits=bits,
+                group_size=group_size,
+                bias_dtype=module.bias.dtype if module.bias is not None else storage_dtype,
+            )
+        setattr(parent, child_name, layer)
+        quantized_layers[f"{name}.weight"] = layer
+    if not quantized_layers:
+        raise _QuantizedLoadUnsupported("model has no untied nn.Linear layers")
+
+    param_requires_grad = {
+        name: param.requires_grad for name, param in model.named_parameters()
+    }
+    largest_tensor = 0
+    for model_key, source_key in key_map.items():
+        # Open/close per tensor: get_tensor views into the file mmap,
+        # and a long-lived handle keeps every checkpoint page touched
+        # resident in RSS until it closes, which would hide the
+        # quantization saving in peak memory. Closing after each
+        # tensor releases its pages (retained tensors are cloned or
+        # quantized into fresh buffers first).
+        with safe_open(locations[source_key][0], framework="pt") as handle:
+            tensor = handle.get_tensor(source_key)
+            largest_tensor = max(
+                largest_tensor, tensor.numel() * tensor.element_size()
+            )
+            if model_key in quantized_layers:
+                quantized_layers[model_key].load_quantized_weight(tensor)
+            else:
+                if tensor.is_floating_point() and tensor.dtype != storage_dtype:
+                    tensor = tensor.to(storage_dtype)
+                else:
+                    # get_tensor may return a view into the file mmap;
+                    # retaining it would keep every checkpoint page
+                    # touched during load resident, defeating the
+                    # quantization saving. Clone so the mmap is
+                    # released when the handles close.
+                    tensor = tensor.clone()
+                parent_name, _, attr = model_key.rpartition(".")
+                parent = model.get_submodule(parent_name) if parent_name else model
+                if model_key in param_requires_grad:
+                    setattr(
+                        parent,
+                        attr,
+                        nn.Parameter(
+                            tensor,
+                            requires_grad=param_requires_grad[model_key],
+                        ),
+                    )
+                else:
+                    setattr(parent, attr, tensor)
+            del tensor
+
+    for duplicate_key, primary_key in retie:
+        primary_parent_name, _, primary_attr = primary_key.rpartition(".")
+        primary_parent = (
+            model.get_submodule(primary_parent_name) if primary_parent_name else model
+        )
+        duplicate_parent_name, _, duplicate_attr = duplicate_key.rpartition(".")
+        duplicate_parent = (
+            model.get_submodule(duplicate_parent_name)
+            if duplicate_parent_name
+            else model
+        )
+        setattr(duplicate_parent, duplicate_attr, getattr(primary_parent, primary_attr))
+
+    _materialize_meta_buffers(model)
+    model.eval()
+    model_bytes = sum(p.nelement() * p.element_size() for p in model.parameters())
+    model_bytes += sum(b.nelement() * b.element_size() for b in model.buffers())
+    tied_note = (
+        f" {skipped_tied} tied linear(s) left full precision."
+        if skipped_tied
+        else ""
+    )
+    print(
+        f"[quant] Quantized {len(quantized_layers)} linear layers to "
+        f"{bits}-bit (group_size={group_size}) during load: "
+        f"{model_bytes / 1e9:.2f} GB of parameters+buffers; peak load "
+        f"RAM adds only the largest single checkpoint tensor "
+        f"({largest_tensor / 1e6:.0f} MB), never the full float model. "
+        f"Embeddings/norms stay {storage_dtype}.{tied_note}"
+    )
+    return model
+
+
+
 def load_model(
     model_path: Path,
     lazy: bool = False,
     strict: bool = True,
     model_config: Optional[Dict[str, Any]] = None,
     get_model_classes: Callable[[dict], Tuple[Type[nn.Module], Type]] = _get_classes,
+    bits: int = 16,
+    group_size: int = 64,
 ) -> Tuple[nn.Module, dict]:
     """
     Load and initialize the model from a given path.
@@ -307,6 +598,13 @@ def load_model(
         get_model_classes (Callable[[dict], Tuple[Type[nn.Module], Type]], optional):
             A function that returns the model class and model args class given a config.
             Defaults to the ``_get_classes`` function.
+        bits (int): 16 = full precision (default, existing path),
+            8/4 = group-wise quantized linear layers, quantized as
+            each weight is read so peak RAM never holds the full
+            float model (see ``_load_model_quantized``; architectures
+            that transform tensors in sanitize fall back to
+            quantize-after-load with a printed warning).
+        group_size (int): Quantization group size for bits < 16.
 
     Returns:
         Tuple[nn.Module, dict[str, Any]]: The loaded and initialized model and config.
@@ -315,6 +613,10 @@ def load_model(
         FileNotFoundError: If the weight files (.safetensors) are not found.
         ValueError: If the model class or args class are not found or cannot be instantiated.
     """
+    from .quant_module import validate_bits, validate_group_size
+
+    validate_bits(bits)
+    validate_group_size(group_size)
     config = load_config(model_path)
     if model_config is not None:
         config.update(model_config)
@@ -323,6 +625,26 @@ def load_model(
 
     if not weight_files and strict:
         raise FileNotFoundError(f"No safetensors found in {model_path}")
+
+    if bits < 16 and weight_files:
+        # Quantize each linear weight as it is read from disk, so
+        # peak RAM never holds the full float model. Architectures
+        # whose sanitize() transforms tensors cannot stream this
+        # way; those fall through to the full load below and are
+        # quantized after, with the warning printed here.
+        try:
+            model = _load_model_quantized(
+                model_path, config, weight_files, get_model_classes,
+                bits, group_size, strict,
+            )
+            return model, config
+        except _QuantizedLoadUnsupported as exc:
+            print(
+                f"[quant] Warning: cannot quantize during load for "
+                f"this checkpoint ({exc}); loading full precision "
+                f"first, then quantizing to {bits}-bit. Peak load "
+                "RAM will include the full float model."
+            )
 
     weights = {}
     for wf in weight_files:
@@ -404,6 +726,12 @@ def load_model(
         if tensor.is_floating_point() and tensor.dtype != storage_dtype:
             weights[key] = tensor.to(storage_dtype)
     model.load_state_dict(weights, strict=strict, assign=True)
+    del weights
+
+    if bits < 16:
+        from .quant_module import quantize_model as _quantize_layers
+
+        model = _quantize_layers(model, bits=bits, group_size=group_size)
 
     return model, config
 
@@ -448,6 +776,8 @@ def load(
     revision: Optional[str] = None,
     memory_budget: Optional[float] = None,
     expert_cache: Optional[float] = None,
+    bits: int = 16,
+    group_size: int = 64,
 ) -> Union[
     Tuple[nn.Module, TokenizerWrapper],
     Tuple[nn.Module, TokenizerWrapper, Dict[str, Any]],
@@ -474,6 +804,10 @@ def load(
             is the existing resident path, unchanged.
         expert_cache (float, optional): Expert cache size in GB; only
             applies together with ``memory_budget``.
+        bits (int): 16 = full precision (default), 8/4 = quantized
+            linear layers (quantized during load). Cannot combine
+            with ``memory_budget`` streaming or ``adapter_path``.
+        group_size (int): Quantization group size for bits < 16.
     Returns:
         Union[Tuple[nn.Module, TokenizerWrapper], Tuple[nn.Module, TokenizerWrapper, Dict[str, Any]]]:
             A tuple containing the loaded model, tokenizer and, if requested, the model config.
@@ -482,7 +816,24 @@ def load(
         FileNotFoundError: If config file or safetensors are not found.
         ValueError: If model class or args class are not found.
     """
+    # Validate before any download.
+    from .quant_module import validate_bits, validate_group_size
+
+    validate_bits(bits)
+    validate_group_size(group_size)
+    if bits < 16 and adapter_path is not None:
+        raise ValueError(
+            "bits < 16 quantization cannot be combined with "
+            "adapter_path yet; load the adapter at bits=16 or load "
+            "without the adapter."
+        )
     if memory_budget is not None or expert_cache is not None:
+        if bits < 16:
+            raise ValueError(
+                "memory_budget streaming does not support bits < 16 "
+                "quantization yet; use bits=16 or load without "
+                "memory_budget."
+            )
         from .streaming_loader import load_streaming
 
         return load_streaming(
@@ -498,7 +849,10 @@ def load(
 
     model_path = _download(path_or_hf_repo, revision=revision)
 
-    model, config = load_model(model_path, lazy, model_config=model_config)
+    model, config = load_model(
+        model_path, lazy, model_config=model_config,
+        bits=bits, group_size=group_size,
+    )
     if adapter_path is not None:
         model = load_adapters(model, adapter_path)
         model.eval()

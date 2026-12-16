@@ -208,20 +208,18 @@ class OffloadModel:
             bits: Quantization bits (4 or 8). 4-bit = 4x size reduction.
             gpu_memory_fraction: Fraction of GPU memory to use.
         """
+        from llmforge.quant_module import validate_bits
         from llmforge.utils import load as _load
 
+        validate_bits(bits)
         print(f"[offload] Loading {model_name} with {bits}-bit quantization...")
 
+        # bits= quantizes during load; no full float model in RAM.
         model, tokenizer = _load(
             model_name,
             tokenizer_config={"trust_remote_code": True},
+            bits=bits,
         )
-
-        # Quantize if requested
-        if bits < 16:
-            from llmforge.quant_module import quantize_model
-
-            model = quantize_model(model, bits=bits)
 
         # Create offloaded model
         offloaded = cls(model, gpu_budget=gpu_memory_fraction)
