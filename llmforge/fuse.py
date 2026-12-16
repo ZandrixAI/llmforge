@@ -1,7 +1,6 @@
 import argparse
 from pathlib import Path
 
-from .utils import tree_flatten, tree_unflatten
 
 from .gguf import convert_to_gguf
 from .utils import (
@@ -71,8 +70,10 @@ def main() -> None:
         if hasattr(m, "fuse")
     ]
 
-    if fused_linears:
-        model.update_modules(tree_unflatten(fused_linears))
+    for name, fused in fused_linears:
+        parent_name, _, child = name.rpartition(".")
+        parent = model.get_submodule(parent_name) if parent_name else model
+        setattr(parent, child, fused)
 
     if args.dequantize:
         print("Dequantizing model")
@@ -96,7 +97,7 @@ def main() -> None:
             raise ValueError(
                 f"Model type {model_type} not supported for GGUF conversion."
             )
-        weights = dict(tree_flatten(model.parameters()))
+        weights = dict(model.state_dict())
         convert_to_gguf(save_path, weights, config, str(save_path / args.gguf_path))
 
     if args.upload_repo is not None:
