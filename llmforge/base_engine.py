@@ -154,12 +154,6 @@ class BaseEngine:
             from llmforge.expert_cache import validate_budgets
 
             validate_budgets(memory_budget, expert_cache)
-            if bits < 16:
-                raise ValueError(
-                    "memory_budget streaming does not support bits < 16 "
-                    "quantization yet; use bits=16 or load without "
-                    "memory_budget."
-                )
             if offload:
                 raise ValueError(
                     "memory_budget streaming does not support offload=True "
