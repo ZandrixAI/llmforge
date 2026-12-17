@@ -617,7 +617,7 @@ def _format_top_logprobs(logprobs, top_logprobs, tokenizer) -> Tuple[Dict[str, A
     """Returns info dicts for the top `top_logprobs` tokens from `logprobs`"""
     if top_logprobs <= 0:
         return ()
-    sorted_indices = torch.topk(-logprobs, top_logprobs).indices
+    sorted_indices = torch.topk(logprobs, top_logprobs).indices
     top_indices = sorted_indices[:top_logprobs].tolist()
     top_logprobs = logprobs[top_indices].tolist()
     txts = tokenizer.convert_ids_to_tokens(top_indices)
@@ -1157,11 +1157,18 @@ class APIHandler(BaseHTTPRequestHandler):
                 json.dumps({"error": "Invalid Content-Length header"}).encode()
             )
             return
+        if content_length < 0 or content_length > 10 * 1024 * 1024:
+            self._set_completion_headers(413)
+            self.end_headers()
+            self.wfile.write(
+                json.dumps({"error": "Request body too large"}).encode()
+            )
+            return
         raw_body = self.rfile.read(content_length)
         try:
             self.body = json.loads(raw_body.decode())
-        except json.JSONDecodeError as e:
-            logging.error(f"JSONDecodeError: {e} - Raw body: {raw_body.decode()}")
+        except (json.JSONDecodeError, UnicodeDecodeError) as e:
+            logging.error(f"JSONDecodeError: {e}")
             self._set_completion_headers(400)
             self.end_headers()
             self.wfile.write(
@@ -1169,11 +1176,15 @@ class APIHandler(BaseHTTPRequestHandler):
             )
             return
 
+        if not isinstance(self.body, dict):
+            self._set_completion_headers(400)
+            self.end_headers()
+            self.wfile.write(
+                json.dumps({"error": "Request body must be a JSON object"}).encode()
+            )
+            return
         indent = "\t"  # Backslashes can't be inside of f-strings
         logging.debug(f"Incoming Request Body: {json.dumps(self.body, indent=indent)}")
-        assert isinstance(self.body, dict), (
-            f"Request should be dict, but got {type(self.body)}"
-        )
 
         # Extract request parameters from the body
         self.stream = self.body.get("stream", False)
@@ -1208,7 +1219,13 @@ class APIHandler(BaseHTTPRequestHandler):
         self.top_logprobs = self.body.get("top_logprobs", -1)
         self.seed = self.body.get("seed", None)
         self.chat_template_kwargs = self.body.get("chat_template_kwargs")
-        self.validate_model_parameters()
+        try:
+            self.validate_model_parameters()
+        except ValueError as e:
+            self._set_completion_headers(400)
+            self.end_headers()
+            self.wfile.write(json.dumps({"error": str(e)}).encode())
+            return
 
         # Get stop sequences
         stop_words = self.body.get("stop")
@@ -1226,7 +1243,7 @@ class APIHandler(BaseHTTPRequestHandler):
         if not isinstance(self.stream, bool):
             raise ValueError("stream must be a boolean")
 
-        if not isinstance(self.max_tokens, int) or self.max_tokens < 0:
+        if isinstance(self.max_tokens, bool) or not isinstance(self.max_tokens, int) or self.max_tokens < 0:
             raise ValueError("max_tokens must be a non-negative integer")
 
         if not isinstance(self.temperature, (float, int)) or self.temperature < 0:
@@ -1272,7 +1289,7 @@ class APIHandler(BaseHTTPRequestHandler):
         if not isinstance(self.logprobs, bool):
             raise ValueError("logprobs must be a boolean")
 
-        if self.top_logprobs != -1 and not (0 < self.top_logprobs <= 10):
+        if isinstance(self.top_logprobs, bool) or not isinstance(self.top_logprobs, int) or (self.top_logprobs != -1 and not (0 < self.top_logprobs <= 10)):
             raise ValueError(
                 f"top_logprobs must be between 1 and 10 but got {self.top_logprobs:,}"
             )
