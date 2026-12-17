@@ -8,6 +8,7 @@ import collections
 import copy
 import json
 import logging
+import re
 import os
 from importlib.metadata import version
 from pathlib import Path
@@ -32,6 +33,9 @@ DEFAULT_MAX_TOKENS = 8192
 
 def _rstrip_until(s, untils):
     """Limit a string <s> to the first occurrence of any substring in untils."""
+    untils = [u for u in (untils or []) if u]
+    if not untils:
+        return s
     l = len(s)
     f = [s.find(u) for u in untils]
     f = [l if x < 0 else x for x in f]
@@ -307,8 +311,11 @@ class MLXLM(LM):
         for i in tqdm(range(0, len(inputs), self._batch_size)):
             batch = inputs[i : i + self._batch_size]
             scores, lengths, _ = self._score_fn(batch)
-            mask = torch.arange(scores.shape[-1]) < lengths[:, None]
-            scores.extend((mask * scores).sum(dim=-1).tolist())
+            # scores has L-1 columns for a length-L input (each column
+            # predicts the next token); scoring column L-1 would score
+            # padding. This also fixes all_scores never being appended to.
+            mask = torch.arange(scores.shape[-1]) < (lengths[:, None] - 1)
+            all_scores.extend((mask * scores).sum(dim=-1).tolist())
 
         return all_scores
 
@@ -333,6 +340,8 @@ class MLXLM(LM):
         requests = requests[group.rank() :: group.size()]
 
         logging.info("Generating continuation for %d sequences." % len(requests))
+        if not requests:
+            return []
         contexts, options = zip(*[req.args for req in requests])
         # The second element of the tuple contains:
         # {'do_sample': False, 'until': ['\n\n'], 'temperature': 0}
@@ -361,9 +370,9 @@ class MLXLM(LM):
         ).texts
 
         for e, (text, opt) in enumerate(zip(completions, options)):
-            completions[e] = _rstrip_until(text, opt["until"])
             if self.tokenizer.has_thinking:
-                completions[e] = _lstrip(text, self.tokenizer.think_end)
+                text = _lstrip(text, self.tokenizer.think_end)
+            completions[e] = _rstrip_until(text, opt.get("until") or [])
 
         # Gather the completions
         if group.size() > 1:
@@ -509,7 +518,9 @@ def main():
     if args.num_shots is not None:
         file_keys += [f"{args.num_shots:02d}"]
     file_keys += args.tasks
-    filename = "_".join(file_keys)
+    # Task/model names come from CLI/config; keep the output file inside
+    # output_dir instead of letting separators escape it.
+    filename = re.sub(r"[^A-Za-z0-9._-]", "_", "_".join(file_keys))
     if world.rank() == 0:
         output_path = output_dir / filename
         output_path.write_text(json.dumps(results["results"], indent=4))
