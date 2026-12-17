@@ -104,10 +104,16 @@ class LongcatFlashMLA(nn.Module):
             bias=args.attention_bias,
         )
 
-        if args.mla_scale_q_lora:
-            self.mla_scale_q_lora = (args.hidden_size / self.q_lora_rank) ** 0.5
-        if args.mla_scale_kv_lora:
-            self.mla_scale_kv_lora = (args.hidden_size / self.kv_lora_rank) ** 0.5
+        self.mla_scale_q_lora = (
+            (args.hidden_size / self.q_lora_rank) ** 0.5
+            if args.mla_scale_q_lora
+            else None
+        )
+        self.mla_scale_kv_lora = (
+            (args.hidden_size / self.kv_lora_rank) ** 0.5
+            if args.mla_scale_kv_lora
+            else None
+        )
 
         if args.rope_scaling is not None:
             mscale_all_dim = args.rope_scaling.get("mscale_all_dim", 0)

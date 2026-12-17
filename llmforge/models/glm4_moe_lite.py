@@ -348,7 +348,7 @@ class Glm4MoeLiteModel(PipelineMixin, nn.Module):
 
         if cache is None:
             cache = [None] * len(self.pipeline_layers)
-        mask = create_attention_mask(h, cache[0])
+        mask = create_attention_mask(h, cache[0], return_array=True)
 
         for l, c in zip(self.pipeline_layers, cache):
             h = l(h, mask, cache=c)

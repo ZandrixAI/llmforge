@@ -27,8 +27,10 @@ def make_prompt_cache(
         return [KVCache() for _ in range(num_layers)]
 
 
-def save_prompt_cache(file_name: str, cache: List[Any], metadata: Dict[str, str] = {}):
-    import safetensors
+def save_prompt_cache(file_name: str, cache: List[Any], metadata: Dict[str, str] = None):
+    import safetensors.torch
+
+    metadata = metadata or {}
 
     cache_data = [c.state for c in cache]
     cache_info = [c.meta_state for c in cache]
@@ -56,10 +58,9 @@ def save_prompt_cache(file_name: str, cache: List[Any], metadata: Dict[str, str]
 
 
 def load_prompt_cache(file_name, return_metadata=False):
-    import safetensors
+    import safetensors.torch
 
     data = safetensors.torch.load_file(file_name)
-    meta = safetensors.torch.load_file(file_name)  # metadata approach
 
     # Try to load with metadata
     try:

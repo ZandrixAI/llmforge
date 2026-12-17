@@ -265,9 +265,13 @@ class Model(nn.Module):
         self.model = Phi3Model(args)
         self.args = args
         self.mup_width_multiplier = args.mup_width_multiplier
-        self._dummy_tokenizer_ids = torch.tensor(
-            [100256, 100258, 100259, 100260, 100264, 100265]
-            + list(range(100267, 100352))
+        self.register_buffer(
+            "_dummy_tokenizer_ids",
+            torch.tensor(
+                [100256, 100258, 100259, 100260, 100264, 100265]
+                + list(range(100267, 100352))
+            ),
+            persistent=False,
         )
 
     def forward(
@@ -279,7 +283,9 @@ class Model(nn.Module):
         out = F.linear(out, self.model.embed_tokens.weight)
         if self.mup_width_multiplier:
             out = out / self.mup_width_multiplier
-        out[self._dummy_tokenizer_ids] = -float("inf")
+        ids = self._dummy_tokenizer_ids.to(out.device)
+        ids = ids[ids < out.shape[-1]]
+        out[..., ids] = -float("inf")
         return out
 
     @property
