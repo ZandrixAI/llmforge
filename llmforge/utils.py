@@ -1233,8 +1233,21 @@ def does_model_support_input_embeddings(model: nn.Module) -> bool:
     Returns:
         bool: True if the model supports input_embeddings, False otherwise.
     """
+    if model is None:
+        return False
     try:
-        signature = inspect.signature(model.__call__)
-        return "input_embeddings" in signature.parameters
-    except (ValueError, TypeError):
+        # nn.Module.__call__ is a generic wrapper; the real signature
+        # lives on forward().
+        target = getattr(model, "forward", model)
+        signature = inspect.signature(target)
+        params = signature.parameters
+        if "input_embeddings" in params:
+            return True
+        return any(
+            param.kind == inspect.Parameter.VAR_KEYWORD
+            for param in params.values()
+        ) and hasattr(model, "supports_input_embeddings") and bool(
+            model.supports_input_embeddings
+        )
+    except (ValueError, TypeError, AttributeError):
         return False

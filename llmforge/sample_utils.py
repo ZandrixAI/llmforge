@@ -352,7 +352,17 @@ def make_frequency_penalty(penalty: float, context_size: int = 20):
     def frequency_penalty_processor(tokens, logits):
         if len(tokens) > 0:
             tokens = tokens[-context_size:]
-            logits[:, tokens] -= penalty
+            counts = torch.zeros_like(logits)
+            counts.index_add_(
+                1,
+                torch.as_tensor(tokens, dtype=torch.long, device=logits.device),
+                torch.ones(
+                    (len(tokens), logits.shape[0]),
+                    dtype=logits.dtype,
+                    device=logits.device,
+                ).t(),
+            )
+            logits = logits - penalty * counts
         return logits
 
     return frequency_penalty_processor

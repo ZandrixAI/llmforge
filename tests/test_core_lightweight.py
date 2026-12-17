@@ -98,7 +98,9 @@ class TestMemoryDB(unittest.TestCase):
             db = MemoryDB(str(Path(tmp) / "mem.db"))
             try:
                 db.store("What is Python?", "A programming language.", "refine", 0.9)
-                self.assertEqual(db.get_best("python language"), "A programming language.")
+                self.assertEqual(db.get_best("What is Python?"), "A programming language.")
+                # Keyword overlap alone is not a memory hit.
+                self.assertIsNone(db.get_best("python language"))
                 hits = db.recall("python")
                 self.assertEqual(len(hits), 1)
                 self.assertEqual(hits[0]["quality_score"], 0.9)
