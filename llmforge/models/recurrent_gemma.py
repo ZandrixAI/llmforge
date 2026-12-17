@@ -43,7 +43,7 @@ class RMSNorm(nn.Module):
         self.eps = eps
 
     def forward(self, x):
-        return torch.ops.aten.rmsnorm(x, 1.0 + self.weight, self.eps)
+        return F.rms_norm(x, (x.shape[-1],), 1.0 + self.weight, self.eps)
 
 
 def rnn_scan(x, a, h0):

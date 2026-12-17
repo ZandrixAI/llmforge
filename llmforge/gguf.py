@@ -278,7 +278,11 @@ def convert_to_gguf(
             if "self_attn.q_proj.weight" in k
             else (
                 permute_weights(
-                    v, config["num_attention_heads"], config["num_attention_heads"]
+                    v,
+                    config["num_attention_heads"],
+                    config.get(
+                        "num_key_value_heads", config["num_attention_heads"]
+                    ),
                 )
                 if "self_attn.k_proj.weight" in k
                 else v
