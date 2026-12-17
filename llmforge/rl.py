@@ -113,21 +113,20 @@ class MemoryDB:
         return keywords[:5]  # Top 5 keywords
     
     def get_best(self, prompt: str) -> Optional[str]:
-        """Get best known response for a prompt."""
-        keywords = self._extract_keywords(prompt)
-        if not keywords:
-            return None
-        
-        like_patterns = [f"%{k}%" for k in keywords]
-        query = f"""
-            SELECT response FROM memories 
-            WHERE {" OR ".join([f"prompt LIKE ?"] * len(keywords))}
-            ORDER BY quality_score DESC
-            LIMIT 1
+        """Get best known response for an exact (normalized) prompt match.
+
+        Keyword overlap is not enough: a stored answer to a different
+        question that shares a word must not be returned as a memory hit.
+        Use search_memory() for fuzzy recall.
         """
-        cursor = self.conn.execute(query, like_patterns)
-        result = cursor.fetchone()
-        return result[0] if result else None
+        normalized = " ".join(prompt.lower().split())
+        cursor = self.conn.execute(
+            "SELECT prompt, response FROM memories ORDER BY quality_score DESC"
+        )
+        for stored_prompt, response in cursor.fetchall():
+            if " ".join(stored_prompt.lower().split()) == normalized:
+                return response
+        return None
     
     def close(self):
         self.conn.close()
@@ -156,6 +155,9 @@ class RLEngine(InferenceEngine):
             print(f"[Memory hit!]", end=" ")
             return known
         
+        if strategy not in ("auto", "best_of_n", "refine", "expand", "consensus", "plain"):
+            raise ValueError(f"Unknown strategy: {strategy!r}")
+
         # Auto strategy selection
         if strategy == "auto":
             strategy = self._select_strategy(prompt)
@@ -193,7 +195,7 @@ class RLEngine(InferenceEngine):
         candidates = []
         for i in range(n):
             temp = 0.3 + (i * 0.3)
-            result = super().generate(prompt, max_tokens)
+            result = super().generate(prompt, max_tokens, temperature=temp)
             candidates.append(result)
         return max(candidates, key=lambda x: self.scorer.score(x))
     
@@ -212,7 +214,10 @@ class RLEngine(InferenceEngine):
         return super().generate(expand_prompt, max_tokens)
     
     def _consensus(self, prompt: str, max_tokens: int) -> str:
-        candidates = [super().generate(prompt, max_tokens) for _ in range(3)]
+        candidates = [
+            super().generate(prompt, max_tokens, temperature=0.3 + i * 0.3)
+            for i in range(3)
+        ]
         return max(candidates, key=lambda x: self.scorer.score(x))
     
     def get_stats(self) -> Dict:
