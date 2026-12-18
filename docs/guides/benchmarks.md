@@ -62,9 +62,13 @@ Fixed prompt `Explain quantum computing.`, greedy, streamed, CPU:
 | Qwen2.5-0.5B | 0.65 | 144 (EOS) | 194.1 s | 1.348 | 1.50 GiB | 0% | 105 GB |
 | OLMoE | 4.0 | 20 | 451.9 s | 22.6 | 4.26 GiB | 35.4% | 24.9 GB |
 
-A couple of notes before anyone quotes these. Granite at budget 2.0
-did the same 200 tokens in 88.9 s with a warm page cache; the
-277.7 s run started cold after OLMoE had been thrashing the disk.
+A couple of notes before anyone quotes these. The Granite budget
+2.0 run started cold, after OLMoE had been thrashing the disk, so
+277.7 s is a cold-cache number; a warm page cache will be faster,
+but we don't have a logged warm run to quote. The Qwen3 1.157
+s/token here is a 200-token greedy run; the streaming guide's
+24-token greedy run at the same budget took 5.76 s/token under
+heavier page-cache pressure.
 Small dense budgets re-read every layer every token by design —
 Qwen3 at budget 1.5, where all layers stay cached, took 74.8 s for
 200 tokens. And OLMoE decode reads ~1.24 GB/token at budget 4.0, so

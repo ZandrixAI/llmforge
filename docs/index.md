@@ -6,15 +6,21 @@ title: Home
 
 LLM inference on PyTorch, with an RL self-improvement layer on top.
 
-First, where this came from: LLMForge started as a clone of [mlx-lm](https://github.com/ml-explore/mlx-lm) by the MLX community and the Apple MLX team. The code that used the `mlx` package was changed to use PyTorch instead, so it runs on CPU, CUDA, and MPS (TPU via torch-xla). Credit for the foundation goes to the mlx-lm community — see the acknowledgements page.
+**Version note:** the latest release on PyPI is **0.2.1**. These
+docs describe **Next**, the unreleased development version, so
+`memory_budget` streaming and its benchmark numbers are not in the
+0.2.1 install yet. `pip install zandrix-llmforge` gives you 0.2.1;
+installing from source gives you Next.
+
+First, where this came from: LLMForge started as a clone of [mlx-lm](https://github.com/ml-explore/mlx-lm) by the MLX community and the Apple MLX team. The code that used the `mlx` package was changed to use PyTorch instead, so it runs on PyTorch across devices. CPU is verified end to end; CUDA, MPS and TPU (via torch-xla) are implemented but not yet verified on real hardware. Credit for the foundation goes to the mlx-lm community — see the acknowledgements page.
 
 ## What it does
 
-You give it a Hugging Face model id and it loads the model, tokenizer, and chat template, then generates — from Python, the CLI, or the OpenAI-style HTTP server. Device detection is automatic (CPU, CUDA, MPS, TPU) unless you pin `device=` yourself. Generation can stream token by token if you're building something interactive.
+You give it a Hugging Face model id and it loads the model, tokenizer, and chat template, then generates — from Python, the CLI, or the OpenAI-style HTTP server. Device detection is automatic unless you pin `device=` yourself (CPU is the verified path today; CUDA/MPS/TPU are implemented, hardware-unverified). Generation can stream token by token if you're building something interactive.
 
-If a model doesn't fit in memory, `memory_budget` is the knob to reach for. It's a float in GB of the selected device's memory — system RAM on CPU, VRAM on CUDA, MPS unified memory, TPU HBM — and under a budget, weights stream from disk through an LRU cache on that device: MoE experts for Granite MoE and OLMoE, whole transformer layers for dense Qwen2/Qwen3. On CPU we've verified this on real checkpoints, including streamed MMLU answers matching resident 570/570; the Granite model in the README runs at 0.95 GiB peak RSS under `memory_budget=1.0, expert_cache=0.25`, against 2.75 GiB resident, with identical token ids. The tradeoff is speed, since evicted weights get re-read. CUDA/MPS/TPU streaming is implemented but not yet verified on hardware. The details and full numbers are in the [expert streaming guide](guides/expert_streaming.md) and [benchmarks](guides/benchmarks.md), rather than repeated here.
+If a model doesn't fit in memory, `memory_budget` is the knob to reach for. It's a float in GB of the selected device's memory — system RAM on CPU, VRAM on CUDA, MPS unified memory, TPU HBM — and under a budget, weights stream from disk through an LRU cache on that device: MoE experts for Granite MoE and OLMoE, whole transformer layers for dense Qwen2/Qwen3. On CPU we've verified this on real checkpoints, including streamed MMLU answers matching resident 570/570 for Granite, Qwen3 and Qwen2.5 (OLMoE ran 5 questions on our test disk, not 570); the Granite model in the README runs at 0.95 GiB peak RSS under `memory_budget=1.0, expert_cache=0.25`, against 2.75 GiB resident, with identical token ids. The tradeoff is speed, since evicted weights get re-read. CUDA/MPS/TPU streaming is implemented but not yet verified on hardware. The details and full numbers are in the [expert streaming guide](guides/expert_streaming.md) and [benchmarks](guides/benchmarks.md), rather than repeated here.
 
-There's also 4/8-bit quantization (`bits=`) and layer offloading for larger models. Those paths exist in code but aren't benchmarked yet — the streaming numbers above are the measured ones.
+There's also 4/8-bit quantization (`bits=`), measured on Qwen3-0.6B on CPU and on streamed Granite experts (see the quantization guide), and layer offloading for larger models, which exists in code but isn't benchmarked yet — and neither is quantization on large models or non-CPU devices.
 
 The RL engine is separate from all that. It doesn't fine-tune; it generates a response, scores it, and tries to improve it with self-critique, best-of-N sampling, or iterative refinement. It keeps a SQLite memory of high-quality responses and recalls them for similar prompts. That costs extra tokens, so it's worth it for some tasks and overkill for others.
 
@@ -36,7 +42,7 @@ pip install zandrix-llmforge
 
 Keep those as two separate commands — `--index-url` replaces PyPI for that command, so zandrix-llmforge itself has to come from the second one. On macOS and Windows the plain install is already CPU/MPS-sized, so no extra step is needed there.
 
-Or install from source:
+Or install from source for Next (unreleased):
 
 ```bash
 git clone https://github.com/ZandrixLabs/llmforge.git

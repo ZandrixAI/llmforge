@@ -119,11 +119,14 @@ message. Better that than an OOM kill halfway through generation.
 - Only Granite MoE (`granitemoe`, fused stacked experts), OLMoE
   (`olmoe`, separate gate/up/down experts) and dense Qwen
   (`qwen2`/`qwen3`, whole layers streamed) checkpoints, and
-  inference only. All four are verified on real checkpoints,
-  including a 570-question MMLU run where streamed answers matched
-  resident answers 570/570 — see [benchmarks](benchmarks.md). OLMoE
-  wants a fast disk at small budgets; its expert working set is
-  ~12 GB. Anything else raises a clear error rather than silently
+  inference only. All four are verified on real checkpoints. The
+  570-question MMLU identity check (streamed answers matching
+  resident 570/570) covers Granite, Qwen3 and Qwen2.5; OLMoE only
+  ran 5 questions on our test VM, because at small budgets it
+  re-reads most of its ~12 GB expert working set and our disk reads
+  at ~44 MB/s. Small-cache and large-cache OLMoE answers matched
+  5/5, but there is no 570-question OLMoE number yet — see
+  [benchmarks](benchmarks.md). Anything else raises a clear error rather than silently
   falling back to the resident path, and so does a checkpoint whose
   tensors don't match its family's layout. OLMoE checkpoints with
   expert biases (`mlp_bias=True`) aren't supported yet. One more
@@ -236,6 +239,12 @@ cache on. Token ids identical to resident at both budgets:
 | resident (no budget) | 1.79 GiB | 0.61 | — |
 | `memory_budget=8.0` (all layers cached) | 1.89 GiB | 0.82 | 0.04 GiB |
 | `memory_budget=0.65` (~3 layers cached) | 1.41 GiB | 5.76 | 0.95 GiB |
+
+Note the spread before quoting any of this: the 5.76 s/token above
+is a 24-token greedy run, while 200-token runs at the same
+`memory_budget=0.65` measured 1.157 s/token greedy (benchmarks
+page) and 1.27 s/token sampled (below). Same model, same budget,
+different page-cache conditions.
 
 That small-budget run is disk-bound on this VM, and it shows. Every
 token re-reads nearly all 841 MiB of layers, and under memory

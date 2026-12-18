@@ -6,30 +6,90 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+This is the Next version in development. The latest release is
+0.2.1 (below); nothing in this section is on PyPI yet.
+
 ### Added
 
-- Expert streaming: passing `memory_budget` (a float, in GB, e.g.
-  `memory_budget=8.0`) to `InferenceEngine`/`BaseEngine`/`load`, or
-  `--memory-budget 8.0` to `llmforge generate`, selects a separate
-  load path that keeps MoE experts in the checkpoint on disk and
-  fetches routed experts through a byte-budgeted LRU cache. The
-  existing resident load path is unchanged and stays the default.
-  Supported families: Granite MoE (fused stacked experts, verified
-  against the resident run with identical greedy token ids at two
-  budgets) and OLMoE (separate gate/up/down experts; layout code and
-  synthetic tests in place, real-model streamed run not yet verified)
-  on CPU. Also fixed OLMoE routing picking the smallest router
-  weights instead of the largest, and OLMoE configs omitting
-  `rms_norm_eps` failing to load at all. Inspired by
+- Streaming under a memory budget: passing `memory_budget` (a
+  float, in GB, e.g. `memory_budget=8.0`) to
+  `InferenceEngine`/`BaseEngine`/`load`, or `--memory-budget 8.0`
+  to `llmforge generate`, selects a separate load path that keeps
+  weights in the checkpoint on disk and fetches them through a
+  byte-budgeted LRU cache. The resident load path is unchanged and
+  stays the default. Covered so far, inference only: Granite MoE
+  experts (fused stacked), OLMoE experts (separate gate/up/down),
+  and dense Qwen2/Qwen3 whole layers. All four are verified on
+  real checkpoints on CPU. Streamed MMLU answers matched resident
+  570/570 for Granite, Qwen3 and Qwen2.5 (small-budget runs matched
+  on a 10-question identity subset); OLMoE ran 5 questions only —
+  our test disk is too slow for 570 at small budgets. Numbers in
+  `docs/guides/benchmarks.md`. Inspired by
   FareedKhan-dev/kimi-k3-in-c (idea only, no code taken).
-- Weights now keep their checkpoint storage dtype instead of being
+- `device=` now decides where the streamed cache lives, not just
+  where the math runs: `memory_budget` is GB of that device's
+  memory (system RAM on CPU, VRAM on CUDA, MPS unified memory, TPU
+  HBM), and asking for an unavailable device is an error, not a
+  silent CPU fallback. CPU streaming is verified end to end;
+  CUDA/MPS/TPU streaming is implemented and placement-tested with a
+  fake device but has not run on real hardware yet.
+- Quantized streamed experts: `bits=4`/`bits=8` with
+  `memory_budget` caches MoE experts packed (group-wise affine,
+  group 64), so more experts fit the same budget. On Granite at
+  budget 2.0, 8-bit took the cache hit rate from 79.0% to 94.4%
+  and bytes read from 8.55 GB to 2.29 GB (greedy 64 tokens).
+  Output is lossy vs full precision. Dense Qwen layer streaming
+  rejects `bits < 16` clearly.
+- Real group-wise 4/8-bit quantization on the resident path too,
+  done during load so peak RAM stays down; invalid `bits` values
+  error instead of silently doing nothing. Measured on
+  Qwen3-0.6B/CPU in `docs/advanced/quantization.md` (4-bit is
+  roughly 3x slower per token; no fused kernel yet).
+- Tool calling in code: `chat(messages, tools=[...])` returns a
+  structured result with validated tool calls. Without `tools=`,
+  `chat()` still returns a plain string.
+
+### Changed
+
+- Weights keep their checkpoint storage dtype instead of being
   upcast to float32: a bf16/fp16 checkpoint stays bf16/fp16 in RAM
   (resident and streamed), float32 stays float32. Granite MoE
-  resident peak RSS dropped from 5.67-5.79 GiB to 2.75 GiB, and
+  resident peak RSS dropped from 5.67–5.79 GiB to 2.75 GiB, and
   streamed at `memory_budget=1.0, expert_cache=0.25` from 1.27 GiB
   to 0.95 GiB, with streamed output identical to the bf16 resident
   run. Norm variance, RoPE angles, and router softmax still compute
   in float32 internally.
+- `generate()`/`chat()` use the KV cache. A streamed Granite run
+  that took about 24 minutes for 200 tokens takes under two
+  minutes on the same machine.
+- Checkpoint code no longer runs by default: `trust_remote_code`
+  defaults to False, and a config asking for a local model file is
+  refused unless you opt in.
+
+### Fixed
+
+- The API server starts again (it crashed on startup).
+  `/health`, `/v1/models`, `/v1/chat/completions` and
+  `/v1/completions` are verified working.
+- Chunked prefill with a non-empty KV cache used a causal mask
+  that hid most of the cached prefix, silently corrupting logits.
+- MoE prefill looped one small matmul per expert (~40 s for a
+  64-token Granite forward); prefill-sized routed sets now use
+  batched matmuls. Decode keeps the exact per-expert loop.
+- OLMoE routing picked the smallest router weights instead of the
+  largest, and OLMoE configs omitting `rms_norm_eps` failed to
+  load at all.
+- Bug-hunt fixes (PRs #32–#35): frequency penalty counts repeated
+  tokens; invalid generation bounds raise instead of looping;
+  batch generation no longer drops prompts silently and forwards
+  logits processors; RL memory only hits on an exact prompt match;
+  the server returns JSON 400/413 for malformed requests and
+  `top_logprobs` returns the most likely tokens; first-forward
+  crashes fixed for recurrent_gemma, phi3small, glm4_moe_lite,
+  longcat_flash and kimi_k25; prompt-cache save/load works
+  standalone; GGUF export permutes k_proj with the KV head count;
+  evaluate rolling scores no longer score padding or return an
+  empty list.
 
 ## [0.2.1] - 2026-12-15
 
