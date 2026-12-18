@@ -177,7 +177,7 @@ class ShortConv(nn.Module):
         else:
             Bx = F.pad(Bx, (0, 0, self.L_cache - 1, 0))
 
-        conv_out = self.conv(Bx)
+        conv_out = self.conv(Bx.transpose(1, 2)).transpose(1, 2)
 
         y = C * conv_out
         return self.out_proj(y)

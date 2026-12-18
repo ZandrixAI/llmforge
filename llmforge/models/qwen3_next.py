@@ -233,15 +233,10 @@ class Qwen3NextGatedDeltaNet(nn.Module):
         mixed_qkvz = mixed_qkvz.reshape(*mixed_qkvz.shape[:-1], nk, -1)
         mixed_ba = mixed_ba.reshape(*mixed_ba.shape[:-1], nk, -1)
         q, k, v, z = mixed_qkvz.split(
-            [
-                dn,
-                2 * dn,
-                2 * dn + nv // nk * dv,
-                2 * dn + nv // nk * dv + nv // nk * dv,
-            ],
+            [dn, dn, nv // nk * dv, nv // nk * dv],
             dim=-1,
         )
-        b, a = mixed_ba.split([nv // nk], dim=-1)
+        b, a = mixed_ba.split([nv // nk, nv // nk], dim=-1)
         return (
             q,
             k,
@@ -289,13 +284,13 @@ class Qwen3NextGatedDeltaNet(nn.Module):
             else:
                 cache[0] = conv_input[:, -n_keep:, :]
 
-        conv_out = F.silu(self.conv1d(conv_input))
+        conv_out = F.silu(self.conv1d(conv_input.transpose(1, 2)).transpose(1, 2))
 
         q, k, v = [
             t.reshape(B, S, h, d)
             for t, h, d in zip(
                 conv_out.split(
-                    [self.key_dim, 2 * self.key_dim, 2 * self.key_dim + self.value_dim],
+                    [self.key_dim, self.key_dim, self.value_dim],
                     -1,
                 ),
                 [self.num_k_heads, self.num_k_heads, self.num_v_heads],
@@ -305,8 +300,8 @@ class Qwen3NextGatedDeltaNet(nn.Module):
 
         state = cache[1] if cache else None
         inv_scale = k.shape[-1] ** -0.5
-        q = (inv_scale**2) * F.rms_norm(q, None, 1e-6)
-        k = inv_scale * F.rms_norm(k, None, 1e-6)
+        q = (inv_scale**2) * F.rms_norm(q, (q.shape[-1],), None, 1e-6)
+        k = inv_scale * F.rms_norm(k, (k.shape[-1],), None, 1e-6)
 
         out, state = gated_delta_update(
             q,

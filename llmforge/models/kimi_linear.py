@@ -277,7 +277,7 @@ class ShortConv1d(nn.Module):
                 device=x.device,
             )
         conv_input = torch.cat([state, x], dim=1)
-        out = F.silu(self.conv(conv_input))
+        out = F.silu(self.conv(conv_input.transpose(1, 2)).transpose(1, 2))
         n_keep = self.kernel_size - 1
         if lengths is not None:
             ends = torch.clamp(lengths, 0, x.shape[1])
