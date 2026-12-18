@@ -43,7 +43,11 @@ python -m unittest discover -s tests
 
 ## Pull requests
 
-Fork the repo and branch off `main`. Keep the change focused — one
+Fork the repo and branch off `dev`. `main` holds the current
+released version and only changes at a release; `dev` is where
+the next version is built, and pull requests merge there. If you
+opened your PR against `main` by mistake, no harm done — we will
+retarget it to `dev`. Keep the change focused — one
 thing per PR is much easier for us to review than a grab-bag — and
 add tests for new behavior. Then make sure
 `python -m unittest discover -s tests` passes.
