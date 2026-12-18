@@ -235,7 +235,7 @@ class NemotronHMamba2Mixer(nn.Module):
             projected,
             [
                 self.intermediate_size,
-                self.intermediate_size + self.conv_dim,
+                self.conv_dim,
                 self.num_heads,
             ],
             dim=-1,

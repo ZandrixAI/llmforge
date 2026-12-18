@@ -317,12 +317,12 @@ class Model(nn.Module):
             for k, v in weights.items():
                 if "qkv_proj" in k:
                     v = v.reshape(n_kv_heads, n_kv_groups + 2, head_dim, -1)
-                    splits = v.split([n_kv_groups, n_kv_groups + 1], dim=1)
+                    splits = v.split([n_kv_groups, 1, 1], dim=1)
                     for k_up, v_new in zip(["q_proj", "k_proj", "v_proj"], splits):
                         k_new = k.replace("qkv_proj", k_up)
                         new_weights[k_new] = v_new.flatten(0, 2)
                 elif "gate_and_up_proj" in k:
-                    splits = v.split(2, dim=0)
+                    splits = v.split(v.shape[0] // 2, dim=0)
                     for k_up, v_new in zip(["up_proj", "gate_proj"], splits):
                         k_new = k.replace("gate_and_up_proj", k_up)
                         new_weights[k_new] = v_new

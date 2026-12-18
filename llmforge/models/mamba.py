@@ -122,7 +122,7 @@ class MambaBlock(nn.Module):
                 deltaBC,
                 [
                     self.time_step_rank,
-                    self.time_step_rank + self.ssm_state_size,
+                    self.ssm_state_size,
                     deltaBC.shape[-1] - self.time_step_rank - self.ssm_state_size,
                 ],
                 dim=-1,
