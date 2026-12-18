@@ -226,7 +226,7 @@ class GraniteMoeHybridMamba2Mixer(nn.Module):
             projected,
             [
                 self.intermediate_size,
-                self.intermediate_size + self.conv_dim,
+                self.conv_dim,
                 projected.shape[-1] - self.intermediate_size - self.conv_dim,
             ],
             dim=-1,
@@ -236,7 +236,8 @@ class GraniteMoeHybridMamba2Mixer(nn.Module):
             conv_output,
             [
                 self.intermediate_size,
-                self.intermediate_size + self.n_groups * self.ssm_state_size,
+                self.n_groups * self.ssm_state_size,
+                self.n_groups * self.ssm_state_size,
             ],
             dim=-1,
         )

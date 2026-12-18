@@ -63,7 +63,8 @@ class Attention(nn.Module):
 
         qkv = self.Wqkv(x)
         qkv = torch.clamp(qkv, min=-self.clip_qkv, max=self.clip_qkv)
-        splits = [self.d_model, self.d_model + self.head_dim * self.num_key_value_heads]
+        kv_size = self.head_dim * self.num_key_value_heads
+        splits = [self.d_model, kv_size, kv_size]
         queries, keys, values = torch.split(qkv, splits, dim=-1)
 
         B, L, D = x.shape

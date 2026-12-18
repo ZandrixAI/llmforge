@@ -57,7 +57,7 @@ class FusedLinear(nn.Linear):
 
     def forward(self, x):
         x = super().forward(x)
-        return torch.split(x, self.indices, dim=-1)
+        return torch.split(x, self.output_dims, dim=-1)
 
 
 class Attention(nn.Module):
