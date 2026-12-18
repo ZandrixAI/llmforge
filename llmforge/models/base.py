@@ -88,21 +88,38 @@ def scaled_dot_product_attention(
         values = (
             values.unsqueeze(2)
             .expand(-1, -1, n_rep, -1, -1)
-            .reshape(B, n_heads, L_k, D)
+            .reshape(B, n_heads, L_k, values.shape[-1])
         )
 
     if sinks is not None:
-        sink_k = sinks.unsqueeze(0).expand(B, -1, -1, -1)
-        sink_v = sinks.unsqueeze(0).expand(B, -1, -1, -1)
-        keys = torch.cat([sink_k, keys], dim=2)
-        values = torch.cat([sink_v, values], dim=2)
+        # A sink is a per-head logit in the softmax denominator (gpt-oss,
+        # mimo), not an extra key/value token. Append it as one extra
+        # score column, softmax, then drop that column before the
+        # value matmul, so a large sink logit suppresses the output.
+        scores = queries @ keys.transpose(-1, -2) * scale
+        if isinstance(mask, str):
+            offset = L_k - L_q
+            causal = (
+                torch.arange(offset, offset + L_q, device=queries.device)[:, None]
+                >= torch.arange(L_k, device=queries.device)[None, :]
+            )
+            scores = scores.masked_fill(~causal, float("-inf"))
+        elif mask is not None:
+            if mask.dtype == torch.bool:
+                scores = scores.masked_fill(~mask, float("-inf"))
+            else:
+                scores = scores + mask.to(scores.dtype)
+        sink_logits = sinks.to(scores.dtype).reshape(1, -1, 1, 1)
+        sink_logits = sink_logits.expand(B, -1, L_q, 1)
+        probs = torch.softmax(
+            torch.cat([scores, sink_logits], dim=-1), dim=-1
+        )
+        return probs[..., :-1].to(values.dtype) @ values
 
     if isinstance(mask, str):
         out = F.scaled_dot_product_attention(
             queries, keys, values, attn_mask=None, is_causal=True, scale=scale
         )
-        if sinks is not None:
-            out = out[:, :, -L_q:, :]
         return out
     elif mask is not None:
         if mask.dtype == torch.bool:
@@ -111,22 +128,12 @@ def scaled_dot_product_attention(
                 torch.tensor(0.0, dtype=queries.dtype, device=queries.device),
                 torch.tensor(float("-inf"), dtype=queries.dtype, device=queries.device),
             )
-        if sinks is not None:
-            n_sink = sinks.shape[2]
-            sink_mask = torch.zeros(
-                B, 1, 1, n_sink, dtype=mask.dtype, device=mask.device
-            )
-            mask = torch.cat([sink_mask, mask], dim=-1)
         out = F.scaled_dot_product_attention(
             queries, keys, values, attn_mask=mask, scale=scale
         )
-        if sinks is not None:
-            out = out[:, :, -L_q:, :]
         return out
     else:
         out = F.scaled_dot_product_attention(
             queries, keys, values, attn_mask=None, scale=scale
         )
-        if sinks is not None:
-            out = out[:, :, -L_q:, :]
         return out
