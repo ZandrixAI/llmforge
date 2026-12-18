@@ -201,7 +201,7 @@ class JambaMambaMixer(nn.Module):
             x_full = torch.cat([conv_state, x], dim=1)
         else:
             x_full = F.pad(x, (0, 0, K - 1, 0))
-        conv_out = self.conv1d(x_full)
+        conv_out = self.conv1d(x_full.transpose(1, 2)).transpose(1, 2)
         conv_state = x_full[:, -(K - 1) :, :]
         x = F.silu(conv_out)
         A = -torch.exp(self.A_log)

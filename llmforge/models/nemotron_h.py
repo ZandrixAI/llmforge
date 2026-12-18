@@ -180,7 +180,7 @@ class NemotronHMamba2Mixer(nn.Module):
         else:
             padded_input = F.pad(conv_input, (0, 0, self.conv_kernel_size - 1, 0))
 
-        conv_output = self.conv1d(padded_input)
+        conv_output = self.conv1d(padded_input.transpose(1, 2)).transpose(1, 2)
         return F.silu(conv_output)
 
     def _ssm(

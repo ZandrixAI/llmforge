@@ -164,13 +164,13 @@ class GatedDeltaNet(nn.Module):
         conv_input = torch.cat([conv_state, qkv], dim=1)
         if cache is not None:
             cache[0] = conv_input[:, -(self.conv_kernel_size - 1) :]
-        conv_out = F.silu(self.conv1d(conv_input))
+        conv_out = F.silu(self.conv1d(conv_input.transpose(1, 2)).transpose(1, 2))
 
         q, k, v = [
             t.reshape(B, S, h, d)
             for t, h, d in zip(
                 conv_out.split(
-                    [self.key_dim, 2 * self.key_dim, 2 * self.key_dim + self.value_dim],
+                    [self.key_dim, self.key_dim, self.value_dim],
                     -1,
                 ),
                 [self.num_k_heads, self.num_k_heads, self.num_v_heads],
@@ -180,8 +180,8 @@ class GatedDeltaNet(nn.Module):
 
         state = cache[1] if cache else None
         inv_scale = k.shape[-1] ** -0.5
-        q = (inv_scale**2) * F.rms_norm(q, None, 1e-6)
-        k = inv_scale * F.rms_norm(k, None, 1e-6)
+        q = (inv_scale**2) * F.rms_norm(q, (q.shape[-1],), None, 1e-6)
+        k = inv_scale * F.rms_norm(k, (k.shape[-1],), None, 1e-6)
 
         out, state = gated_delta_update(
             q,
