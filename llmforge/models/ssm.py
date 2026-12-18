@@ -14,14 +14,14 @@ def compute_dt(dt, dt_bias, time_step_limit):
 def segsum(x, mask=None):
     l = x.shape[-1]
     if mask is not None:
-        mask = mask.unsqueeze(1)
+        mask = mask.to(torch.bool).unsqueeze(1)
         x = x * mask
-    x = x[..., None].repeat(1, 1, 1, 1, l)
+    x = x[..., None].repeat(1, 1, 1, l)
     x = torch.tril(x, -1)
     x_segsum = torch.cumsum(x, dim=-2)
     if mask is not None:
         x_segsum = torch.where(
-            mask[..., None, :] * mask[..., None], x_segsum, float("-inf")
+            mask[..., None, :] & mask[..., None], x_segsum, float("-inf")
         )
     return x_segsum
 
@@ -68,7 +68,9 @@ def ssm_attn(
                 torch.minimum(lengths, torch.tensor(step)) - 1, torch.tensor(0)
             )
             pos = pos.reshape(-1, 1, 1, 1)
-            decay = torch.gather(decay, 2, pos.expand(-1, -1, -1, decay.shape[-1]))
+            decay = torch.gather(
+                decay, 2, pos.expand(-1, decay.shape[1], -1, decay.shape[-1])
+            )
         else:
             decay = decay[:, :, -1:, :]
 
