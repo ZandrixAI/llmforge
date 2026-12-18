@@ -5,10 +5,12 @@ possible.
 
 ## Pull Requests
 
-1. Fork and submit pull requests to the repo. 
-2. If you've added code that should be tested, add tests.
-3. Every PR should have passing tests and at least one review. 
-4. There is no pre-commit setup in this repo today. Lint config
+1. Branch off `dev` and open your pull request against `dev`.
+   `main` is the released version and only changes at a release.
+2. Fork and submit pull requests to the repo.
+3. If you've added code that should be tested, add tests.
+4. Every PR should have passing tests and at least one review.
+5. There is no pre-commit setup in this repo today. Lint config
    (ruff) lives in `pyproject.toml`; if you have the dev extras
    installed (`pip install -e ".[dev]"`) you can run `ruff check .`.
    The test suite is the gate that matters:
