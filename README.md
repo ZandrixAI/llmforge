@@ -7,7 +7,15 @@
 [![Python](https://img.shields.io/badge/python-3.10%2B-blue)](pyproject.toml)
 [![License](https://img.shields.io/badge/license-LLMForge%20Commercial-orange)](LICENSE)
 
-LLMForge runs Hugging Face language models on PyTorch — CPU, CUDA, Apple MPS, or TPU — and adds an RL self-improvement layer on top for people who want the model to critique and revise its own output. You can use it from Python, from the `llmforge` command line, or through its HTTP server.
+**Version note:** the latest release on PyPI is **0.2.1**, and
+`pip install zandrix-llmforge` gets you that. This README is from
+the development branch (**Next**, unreleased), so some of what it
+describes — `memory_budget` streaming in particular, and the numbers
+that go with it — is not in 0.2.1 yet. To try the Next code, install
+from source (below). Everything else here works the same in 0.2.1
+unless a section says otherwise.
+
+LLMForge runs Hugging Face language models on PyTorch. CPU is the path we've verified end to end on real checkpoints; CUDA, Apple MPS and TPU (via torch-xla) are implemented through the same `device=` argument but haven't been run on real hardware by us yet, and we'd rather say that up front. On top of inference there's an RL self-improvement layer for people who want the model to critique and revise its own output. You can use it from Python, from the `llmforge` command line, or through its HTTP server.
 
 Where this came from, up front: LLMForge started as a clone of [mlx-lm](https://github.com/ml-explore/mlx-lm) by the MLX community and the Apple MLX team. We reworked that codebase to run on PyTorch across CPU, GPU, MPS, and TPU, instead of only on Apple Silicon. A lot of the structure and model code still traces back to mlx-lm, so credit where it's due — see [ACKNOWLEDGMENTS.md](ACKNOWLEDGMENTS.md) and [NOTICE.md](NOTICE.md).
 
@@ -15,15 +23,15 @@ Where this came from, up front: LLMForge started as a clone of [mlx-lm](https://
 
 Device handling is automatic unless you pin it with `device=`. Models come straight from the Hugging Face Hub, chat templates and tokenizers included. Generation can stream token by token, with stop words, and there's a thinking filter that strips `<think>` / `</think>` blocks out of the output if you don't want the model's reasoning in your text.
 
-The part we've spent the most time on lately is running models that don't fit in memory. Pass `memory_budget=8.0` — a float, in GB of the selected device's memory, so system RAM on CPU, VRAM on CUDA, MPS unified memory, TPU HBM — and weights stream from disk through an LRU cache on that device instead of loading resident. That covers MoE experts (Granite MoE, OLMoE) and dense Qwen2/Qwen3 transformer layers. On CPU this is verified on real checkpoints: streamed MMLU answers matched resident 570/570 (docs/guides/benchmarks.md). CUDA/MPS/TPU streaming is implemented but not yet verified on hardware, and we'd rather say that plainly than imply otherwise. There's a worked example with numbers further down.
+The part we've spent the most time on lately is running models that don't fit in memory. Pass `memory_budget=8.0` — a float, in GB of the selected device's memory, so system RAM on CPU, VRAM on CUDA, MPS unified memory, TPU HBM — and weights stream from disk through an LRU cache on that device instead of loading resident. That covers MoE experts (Granite MoE, OLMoE) and dense Qwen2/Qwen3 transformer layers. On CPU this is verified on real checkpoints: streamed MMLU answers matched resident 570/570 for Granite, Qwen3 and Qwen2.5. OLMoE streamed correctly too, but only ran 5 questions on our slow test disk, so there's no 570-question number for it yet (docs/guides/benchmarks.md). CUDA/MPS/TPU streaming is implemented but not yet verified on hardware, and we'd rather say that plainly than imply otherwise. There's a worked example with numbers further down.
 
-Quantization is there too: 4/8-bit weights via `bits=`, plus layer offloading for larger models. Those paths exist in code but aren't benchmarked yet, so treat the streaming numbers below as the ones we've actually measured.
+Quantization is there too: 4/8-bit weights via `bits=`. We have measured that on Qwen3-0.6B on CPU (model bytes 1137 MiB at 16-bit down to 533 MiB at 4-bit, at roughly 3x the seconds per token — see docs/advanced/quantization.md), and quantized streamed experts on Granite. Layer offloading for larger models exists in code but isn't benchmarked yet, and neither is quantization on large models or non-CPU devices.
 
 The RL engine doesn't fine-tune anything. It generates, scores the output, and tries to do better — self-critique, best-of-N sampling, iterative refinement (critique → improve → repeat), chain-of-thought verification. Whether that's worth the extra tokens depends on the task. For a quick answer it usually isn't; for something you'd otherwise re-prompt three times, it can be.
 
 ## Installation
 
-Install it from PyPI:
+Install the latest release (0.2.1) from PyPI:
 
 ```sh
 pip install zandrix-llmforge
@@ -46,7 +54,7 @@ that command, so zandrix-llmforge itself has to come from the second
 one. On macOS and Windows the plain install is already CPU/MPS-sized,
 so no extra step is needed there.
 
-Or install from source if you want the latest code:
+Or install from source if you want Next, the unreleased development version described in this README:
 
 ```sh
 git clone https://github.com/ZandrixLabs/llmforge.git
@@ -211,8 +219,9 @@ ids identical to the bf16 resident run at both budgets. See
 [docs/guides/expert_streaming.md](docs/guides/expert_streaming.md)
 for what the budget covers, the current scope (Granite MoE, OLMoE
 and dense Qwen2/Qwen3 verified on real checkpoints on CPU, including
-a 570-question MMLU streamed-vs-resident identity check in
-docs/guides/benchmarks.md; inference only; `device="cuda"/"mps"/"tpu"` caches
+a 570-question MMLU streamed-vs-resident identity check for
+Granite/Qwen3/Qwen2.5 in docs/guides/benchmarks.md — OLMoE ran
+5 questions there; inference only; `device="cuda"/"mps"/"tpu"` caches
 streamed weights in device memory under the same budget, implemented
 but not yet verified on hardware), and the speed tradeoff.
 
@@ -220,9 +229,12 @@ Dense Qwen models stream whole layers under the same parameter:
 `InferenceEngine("Qwen/Qwen3-0.6B", device="cpu", memory_budget=0.65)`
 keeps the 311 MB tied-embedding trunk resident and caches ~3 of 28
 layers, with greedy token ids identical to resident. It is a RAM-for-time
-trade: every token re-reads the evicted layers, so on this VM it ran
-5.76 s/token at 1.41 GiB peak RSS against 0.61 s/token and 1.79 GiB
-resident. See the guide above for the full table.
+trade: every token re-reads the evicted layers, so on this VM a
+24-token greedy run took 5.76 s/token at 1.41 GiB peak RSS against
+0.61 s/token and 1.79 GiB resident. Longer 200-token runs at the
+same budget measured 1.16–1.27 s/token — at this budget the speed
+is mostly page-cache pressure, so treat any single number as
+run-specific. See the guide above for the full table.
 
 ## Configuration
 
@@ -240,7 +252,7 @@ engine = InferenceEngine("Qwen/Qwen3-0.6B", device="mps")     # Apple Silicon
 engine = InferenceEngine("Qwen/Qwen3-0.6B", device="cpu")    # CPU
 ```
 
-Quantization and offloading, for models that are too big to load as-is. As noted above, these aren't benchmarked yet.
+Quantization and offloading, for models that are too big to load as-is. Quantization is measured on a small model on CPU (above); offloading, and quantization at large-model scale, aren't benchmarked yet.
 
 ```python
 from llmforge import InferenceEngine
