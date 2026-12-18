@@ -108,6 +108,30 @@ This is the Next version in development. The latest release is
   cross-channel case. No real checkpoint of these families has run
   yet.
 
+- Split sizes ported as cumulative cut points (afm7, falcon_h1,
+  granitemoehybrid, mamba, mamba2, nemotron_h, qwen3_next, qwen3_5,
+  dbrx, hunyuan sanitize) crashed or silently corrupted weights;
+  `torch.split` takes segment sizes, and we pass those now.
+- SSM `segsum` repeated with one size too many, so the decay came
+  out 5D and `ssm_attn` crashed masked and unmasked. Masked
+  left/right-pad runs now match the trimmed unmasked run, output
+  and state.
+- BitLinear fed packed uint8 bytes straight into the matmul and
+  `bitnet_quantize` replaced weights with zeros. Ternary weights
+  are unpacked and scaled now (inverted scale for HF checkpoints),
+  and quantizing a linear ternarizes and copies its weight and
+  bias. No fused kernel; unpacking materialises a float matrix.
+- Attention sinks (gpt_oss, mimo_v2_flash) were treated as extra
+  key/value tokens and crashed. A sink is a per-head logit in the
+  softmax denominator; that is how it is applied now.
+- Quantized KV cache was unreachable: `KVCache` had no
+  `to_quantized`, so `--kv-bits` never fired, and
+  `QuantizedKVCache` had no state/meta_state/trim/make_mask, so
+  save/load silently dropped it. All of that works now, with
+  group-size/bits validation and dtype preserved. Scales and
+  biases are still full float tensors per token, so the saving is
+  smaller than the bits suggest.
+
 ## [0.2.1] - 2026-12-15
 
 First PyPI release, published as `zandrix-llmforge` because the plain
