@@ -194,8 +194,18 @@ class ConcatenateKVCache(_BaseCache):
         self.offset -= n
         return n
 
-    def make_mask(self, *args, **kwargs):
-        return create_attention_mask(*args, offset=self.offset, **kwargs)
+    def make_mask(self, N, return_array=False, window_size=None):
+        return create_attention_mask(
+            N, offset=self.offset, return_array=return_array,
+            window_size=window_size,
+        )
+
+    def to_quantized(self, group_size=64, bits=8):
+        quantized = QuantizedKVCache(group_size=group_size, bits=bits)
+        if self.keys is not None and self.offset:
+            keys, values = self.state
+            quantized.update_and_fetch(keys, values)
+        return quantized
 
     def empty(self):
         return self.keys is None
@@ -268,8 +278,18 @@ class KVCache(_BaseCache):
         self.offset -= n
         return n
 
-    def make_mask(self, *args, **kwargs):
-        return create_attention_mask(*args, offset=self.offset, **kwargs)
+    def make_mask(self, N, return_array=False, window_size=None):
+        return create_attention_mask(
+            N, offset=self.offset, return_array=return_array,
+            window_size=window_size,
+        )
+
+    def to_quantized(self, group_size=64, bits=8):
+        quantized = QuantizedKVCache(group_size=group_size, bits=bits)
+        if self.keys is not None and self.offset:
+            keys, values = self.state
+            quantized.update_and_fetch(keys, values)
+        return quantized
 
     @classmethod
     def merge(_, caches):
@@ -462,6 +482,13 @@ class QuantizedKVCache(_BaseCache):
     """KV cache with per-group quantization for memory efficiency."""
 
     def __init__(self, group_size: int = 64, bits: int = 8):
+        if not 2 <= bits <= 8:
+            raise ValueError(
+                f"kv bits must be between 2 and 8, got {bits}; "
+                "quantized values are stored in uint8"
+            )
+        if group_size < 1:
+            raise ValueError(f"kv group_size must be positive, got {group_size}")
         self.keys = None
         self.values = None
         self.keys_scales = None
@@ -476,7 +503,12 @@ class QuantizedKVCache(_BaseCache):
     def _quantize(self, x):
         """Quantize float tensor to uint8 with per-group scales and biases."""
         B, H, S, D = x.shape
-        # Reshape for group quantization
+        if D % self.group_size:
+            raise ValueError(
+                f"kv group_size {self.group_size} does not divide head_dim "
+                f"{D}; pass a group size that does (e.g. --kv-group-size "
+                f"{D if D <= 64 else 64})"
+            )
         n_groups = D // self.group_size
         x_grouped = x.reshape(B, H, S, n_groups, self.group_size)
         min_val = x_grouped.min(dim=-1, keepdim=True).values
@@ -491,10 +523,9 @@ class QuantizedKVCache(_BaseCache):
     def _dequantize(self, quantized, scales, biases):
         """Dequantize uint8 tensor back to float using scales and biases."""
         # quantized: (B, H, S, n_groups, group_size), scales/biases: (B, H, S, n_groups, 1)
-        quantized_f = quantized.to(torch.float32)
-        result = quantized_f * scales + biases
+        result = quantized.float() * scales.float() + biases.float()
         B, H, S = result.shape[:3]
-        return result.reshape(B, H, S, -1)
+        return result.reshape(B, H, S, -1).to(scales.dtype)
 
     def update_and_fetch(self, keys, values):
         prev = self.offset
@@ -541,6 +572,55 @@ class QuantizedKVCache(_BaseCache):
             + self.keys_biases.element_size() * self.keys_biases.nelement()
             + self.values_scales.element_size() * self.values_scales.nelement()
             + self.values_biases.element_size() * self.values_biases.nelement()
+        )
+
+    @property
+    def state(self):
+        if self.keys is None:
+            return ((), ())
+        n = self.offset
+        return (
+            (self.keys[:, :, :n], self.keys_scales[:, :, :n],
+             self.keys_biases[:, :, :n]),
+            (self.values[:, :, :n], self.values_scales[:, :, :n],
+             self.values_biases[:, :, :n]),
+        )
+
+    @state.setter
+    def state(self, v):
+        (self.keys, self.keys_scales, self.keys_biases), (
+            self.values, self.values_scales, self.values_biases
+        ) = v
+        self.offset = self.keys.shape[2] if self.keys is not None else 0
+
+    @property
+    def meta_state(self):
+        return tuple(map(str, (self.group_size, self.bits)))
+
+    @meta_state.setter
+    def meta_state(self, v):
+        self.group_size, self.bits = map(int, v)
+
+    def is_trimmable(self):
+        return True
+
+    def trim(self, n):
+        n = min(self.offset, max(n, 0))
+        self.offset -= n
+        if self.keys is not None:
+            keep = self.offset
+            self.keys = self.keys[:, :, :keep]
+            self.values = self.values[:, :, :keep]
+            self.keys_scales = self.keys_scales[:, :, :keep]
+            self.keys_biases = self.keys_biases[:, :, :keep]
+            self.values_scales = self.values_scales[:, :, :keep]
+            self.values_biases = self.values_biases[:, :, :keep]
+        return n
+
+    def make_mask(self, N, return_array=False, window_size=None):
+        return create_attention_mask(
+            N, offset=self.offset, return_array=return_array,
+            window_size=window_size,
         )
 
     def to_quantized(self, **kwargs):
