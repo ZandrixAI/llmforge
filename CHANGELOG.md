@@ -65,6 +65,14 @@ This is the Next version in development. The latest release is
 - Checkpoint code no longer runs by default: `trust_remote_code`
   defaults to False, and a config asking for a local model file is
   refused unless you opt in.
+- README and docs now label 0.2.1 as the latest release and the
+  Next version as unreleased, so unreleased streaming work is not
+  presented as installable. The OLMoE benchmark scope is stated
+  plainly (5 questions, not 570), quantization claims are scoped
+  to what was measured, and CPU is the verified device —
+  CUDA/MPS/TPU runtime is still unverified on real hardware.
+- The contributing guide now points at `work/*` branches into
+  `dev`; `main` holds the released version only.
 
 ### Fixed
 
@@ -90,6 +98,15 @@ This is the Next version in development. The latest release is
   standalone; GGUF export permutes k_proj with the KV head count;
   evaluate rolling scores no longer score padding or return an
   empty list.
+- Conv1d layout in eight model families (jamba, kimi_linear, lfm2,
+  lfm2_moe, nemotron_h, plamo2, qwen3_5, qwen3_next) was fed
+  sequence-first into `nn.Conv1d`, which expects channels-first.
+  Most crashed; one shape combination silently mixed channels. We
+  transpose around the convolution now. The qwen families also had
+  split sizes and an `F.rms_norm` normalized shape ported wrong.
+  Covered by 8/8 tiny synthetic CPU forwards, including the silent
+  cross-channel case. No real checkpoint of these families has run
+  yet.
 
 ## [0.2.1] - 2026-12-15
 

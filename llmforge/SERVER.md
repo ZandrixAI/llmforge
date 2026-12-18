@@ -8,6 +8,16 @@ API](https://platform.openai.com/docs/api-reference).
 > The LLMForge server is not recommended for production as it only implements
 > basic security checks.
 
+> [!WARNING]
+> The server has no authentication. By default it listens on 127.0.0.1, so
+> only programs on your own machine can reach it. If you start it with
+> `--host 0.0.0.0` (or any non-localhost address), anyone who can reach that
+> port can use the API — including naming a different model, draft_model, or
+> adapters in their request, which makes the server download and load it.
+> Don't expose it to a network you don't trust, don't combine an exposed
+> server with `--trust-remote-code`, and put an authenticating reverse proxy
+> in front of it if other machines need access.
+
 Start the server with: 
 
 ```shell
