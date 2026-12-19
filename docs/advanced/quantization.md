@@ -106,7 +106,12 @@ These came over from mlx-lm and we have **not** ported them to the
 PyTorch backend: `llmforge awq`, `llmforge dwq`,
 `llmforge dynamic_quant`, and `llmforge gptq`. They need Apple
 Silicon and the `mlx` package; anywhere else they exit with a
-message saying so. There are no `apply_awq` / `apply_gptq` /
+message saying so and pointing at the `bits=` option above. That
+guard covers all three ways in -- `llmforge awq`, the
+`llmforge.awq` console script, and `import llmforge.quant.awq` --
+including an `mlx` install that is present but broken. We have no
+Apple Silicon machine in our test setup, so the tools running
+under a working `mlx` is unverified by us. There are no `apply_awq` / `apply_gptq` /
 `apply_dynamic_quant` Python APIs in this package today either,
 whatever you may have read elsewhere. Porting or retiring these
 tools is on the roadmap; we haven't decided which. The `convert -q`

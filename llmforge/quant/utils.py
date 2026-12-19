@@ -2,7 +2,12 @@
 
 from pathlib import Path
 
-import mlx.core as mx
+try:
+    import mlx.core as mx
+except ImportError as _mlx_exc:
+    from llmforge.quant._guard import legacy_mlx_error
+
+    raise legacy_mlx_error('awq/dwq/dynamic_quant/gptq', _mlx_exc) from _mlx_exc
 
 
 def load_data(tokenizer, num_samples: int, sequence_length: int) -> mx.array:

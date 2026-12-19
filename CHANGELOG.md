@@ -98,6 +98,15 @@ This is the Next version in development. The latest release is
   standalone; GGUF export permutes k_proj with the KV head count;
   evaluate rolling scores no longer score padding or return an
   empty list.
+- The legacy MLX quantization tools (`awq`, `dwq`,
+  `dynamic_quant`, `gptq`) now fail the same way from every entry
+  route when `mlx` is missing or broken: `llmforge awq`, the
+  `llmforge.awq` console script, and importing the module all say
+  these are unported Apple Silicon tools and point at the engine
+  `bits=` option, instead of a bare `No module named 'mlx'`
+  traceback. The tools themselves are unchanged and still
+  unverified on Apple Silicon; porting or retiring them is still
+  an open decision.
 - Conv1d layout in eight model families (jamba, kimi_linear, lfm2,
   lfm2_moe, nemotron_h, plamo2, qwen3_5, qwen3_next) was fed
   sequence-first into `nn.Conv1d`, which expects channels-first.

@@ -6,9 +6,14 @@ import time
 import types
 from pathlib import Path
 
-import mlx.core as mx
-import mlx.nn as nn
-import mlx.optimizers as optimizers
+try:
+    import mlx.core as mx
+    import mlx.nn as nn
+    import mlx.optimizers as optimizers
+except ImportError as _mlx_exc:
+    from llmforge.quant._guard import legacy_mlx_error
+
+    raise legacy_mlx_error('dwq', _mlx_exc) from _mlx_exc
 import numpy as np
 from .utils import tree_map
 from tqdm import tqdm

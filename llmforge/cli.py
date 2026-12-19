@@ -78,20 +78,22 @@ def main(argv=None):
         module_name = f"{subpackage}.{subcommand}"
     try:
         submodule = importlib.import_module(f"llmforge.{module_name}")
-    except ModuleNotFoundError as exc:
+    except ImportError as exc:
+        # The legacy MLX quant tools wrap their own mlx import (see
+        # llmforge/quant/_guard.py), so their message is already the
+        # actionable one. This also covers an mlx install that is
+        # present but broken (ImportError, not ModuleNotFoundError),
+        # which used to escape as a traceback.
+        if subcommand in _SUBPACKAGES and "legacy MLX" in str(exc):
+            print(str(exc), file=sys.stderr)
+            return 1
+        if not isinstance(exc, ModuleNotFoundError):
+            raise
         missing = exc.name or "a required dependency"
         if missing == "mlx" or missing.startswith("mlx."):
-            print(
-                f"llmforge: '{subcommand}' is a legacy MLX quantization "
-                "tool (Apple Silicon only) that has not been ported to "
-                "the PyTorch backend yet, and the 'mlx' package is not "
-                "installed.\n"
-                "On Apple Silicon you can install it with "
-                "`pip install mlx`; on other platforms use "
-                "`llmforge convert` / the InferenceEngine `bits=` "
-                "option for quantization instead.",
-                file=sys.stderr,
-            )
+            from .quant._guard import legacy_mlx_message
+
+            print(legacy_mlx_message(subcommand), file=sys.stderr)
         else:
             print(
                 f"llmforge: '{subcommand}' requires the '{missing}' "
@@ -112,6 +114,28 @@ def main(argv=None):
     finally:
         sys.argv = old_argv
     return result if isinstance(result, int) else 0
+
+
+def _legacy_console_main(tool):
+    """Console-script entry for a legacy MLX quant tool.
+
+    ``llmforge.awq`` and friends used to point straight at
+    ``llmforge.quant.awq:main``, so without mlx they died with a raw
+    traceback before main() ever ran. Routing them through main()
+    gives them the same guarded message as ``llmforge awq``.
+    """
+
+    def _main():
+        return main([tool, *sys.argv[1:]])
+
+    _main.__name__ = f"{tool}_main"
+    return _main
+
+
+awq_main = _legacy_console_main("awq")
+dwq_main = _legacy_console_main("dwq")
+dynamic_quant_main = _legacy_console_main("dynamic_quant")
+gptq_main = _legacy_console_main("gptq")
 
 
 if __name__ == "__main__":

@@ -5,8 +5,13 @@ import copy
 import json
 import math
 
-import mlx.core as mx
-import mlx.nn as nn
+try:
+    import mlx.core as mx
+    import mlx.nn as nn
+except ImportError as _mlx_exc:
+    from llmforge.quant._guard import legacy_mlx_error
+
+    raise legacy_mlx_error('dynamic_quant', _mlx_exc) from _mlx_exc
 import numpy as np
 from .utils import tree_flatten, tree_map, tree_unflatten
 from tqdm import tqdm
