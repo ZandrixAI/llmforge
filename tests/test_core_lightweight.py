@@ -28,6 +28,34 @@ class TestDoctor(unittest.TestCase):
         # JSON-serialisable, as --json promises.
         json.dumps(report)
 
+    def test_old_transformers_warns_and_is_not_ready(self):
+        from unittest import mock
+
+        versions = {"torch": "2.0.0", "transformers": "4.44.0",
+                    "numpy": None, "mlx": None, "regex": None}
+        with mock.patch.object(
+            doctor, "_dep_version", side_effect=lambda n: versions[n]
+        ):
+            report = doctor.collect_report()
+        self.assertEqual(len(report["warnings"]), 1)
+        self.assertIn("transformers 4.44.0", report["warnings"][0])
+        self.assertIn(">=5.0.0", report["warnings"][0])
+        self.assertFalse(report["ready_for_inference"])
+        self.assertIn("warning:", doctor.format_report(report))
+        json.dumps(report)
+
+    def test_current_transformers_no_warning(self):
+        from unittest import mock
+
+        versions = {"torch": "2.0.0", "transformers": "5.0.0",
+                    "numpy": None, "mlx": None, "regex": None}
+        with mock.patch.object(
+            doctor, "_dep_version", side_effect=lambda n: versions[n]
+        ):
+            report = doctor.collect_report()
+        self.assertEqual(report["warnings"], [])
+        self.assertTrue(report["ready_for_inference"])
+
     def test_doctor_cli_text_and_json(self):
         out = io.StringIO()
         with redirect_stdout(out):
@@ -135,6 +163,23 @@ class TestFormatParams(unittest.TestCase):
         self.assertEqual(_format_params(600_000_000), "600M")
         self.assertEqual(_format_params(70_000_000_000), "70.0B")
 
+
+
+class TestQuickstartDeviceFlag(unittest.TestCase):
+    def test_help_lists_device_and_engine_receives_it(self):
+        import subprocess
+        import sys
+
+        root = Path(__file__).resolve().parent.parent
+        proc = subprocess.run(
+            [sys.executable, "examples/quickstart.py", "--help"],
+            capture_output=True, text=True, cwd=root,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("--device", proc.stdout)
+        source = (root / "examples" / "quickstart.py").read_text()
+        self.assertIn("device=args.device", source)
+        self.assertNotIn('device="cpu")', source)
 
 if __name__ == "__main__":
     unittest.main()

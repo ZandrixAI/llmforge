@@ -16,6 +16,42 @@ from ._version import __version__
 # Optional dependencies worth reporting, in display order.
 _OPTIONAL_DEPS = ("torch", "transformers", "numpy", "mlx", "regex")
 
+# Minimum versions from pyproject.toml that doctor can check without
+# importing the package. An older install used to be reported as
+# plain "ready" and then fail somewhere stranger.
+_MIN_VERSIONS = {"transformers": (5, 0, 0)}
+
+
+def _version_tuple(version):
+    parts = []
+    for chunk in str(version).split("."):
+        digits = ""
+        for ch in chunk:
+            if not ch.isdigit():
+                break
+            digits += ch
+        if not digits:
+            break
+        parts.append(int(digits))
+    return tuple(parts)
+
+
+def _warnings(deps):
+    warnings = []
+    for name, minimum in _MIN_VERSIONS.items():
+        version = deps.get(name)
+        if not version or version == "installed":
+            continue
+        if _version_tuple(version) < minimum:
+            want = ".".join(str(n) for n in minimum)
+            warnings.append(
+                f"{name} {version} is older than the required "
+                f"{name}>={want} (see pyproject.toml); upgrade with "
+                f"`pip install -U 'transformers>={want}'` or "
+                "`pip install -U zandrix-llmforge`"
+            )
+    return warnings
+
 
 def _dep_version(name):
     """Return the installed version of *name*, or None if not importable."""
@@ -60,8 +96,13 @@ def collect_report():
         "dependencies": deps,
         "devices": _torch_devices() if deps["torch"] else {},
     }
-    # The one hard requirement for actually running models.
-    report["ready_for_inference"] = bool(deps["torch"] and deps["transformers"])
+    report["warnings"] = _warnings(deps)
+    # The one hard requirement for actually running models. A
+    # too-old transformers counts as not ready: it is installed,
+    # but it is not the version this package asks for.
+    report["ready_for_inference"] = bool(
+        deps["torch"] and deps["transformers"] and not report["warnings"]
+    )
     return report
 
 
@@ -75,6 +116,10 @@ def format_report(report):
     ]
     for name, version in report["dependencies"].items():
         lines.append(f"  {name:<14} {version if version else 'not installed'}")
+    for warning in report.get("warnings", []):
+        lines.append(f"warning: {warning}")
+    if report.get("warnings"):
+        lines.append("")
     if report["devices"]:
         lines.append("")
         lines.append("devices:")
