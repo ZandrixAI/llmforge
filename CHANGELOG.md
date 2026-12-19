@@ -107,6 +107,17 @@ This is the Next version in development. The latest release is
   traceback. The tools themselves are unchanged and still
   unverified on Apple Silicon; porting or retiring them is still
   an open decision.
+- SSM (mamba2/falcon_h1/granitemoehybrid/jamba/nemotron_h/plamo2
+  path): grouped heads were paired with the wrong group's B/C
+  when there was more than one group and more than one head per
+  group (`repeat` tiles, `repeat_interleave` groups), and padded
+  positions decayed an incoming state even though the mask said
+  to skip them. Both are fixed and checked against a step-by-step
+  recurrence on synthetic CPU inputs, including chunked runs.
+  `segsum` is now a prefix-sum difference instead of a
+  materialised repeat/tril/cumsum over the whole matrix; on this
+  machine that took a (1, 8, 256) masked segsum from about
+  15.7 ms to about 6.3 ms. No real SSM checkpoint has run yet.
 - Conv1d layout in eight model families (jamba, kimi_linear, lfm2,
   lfm2_moe, nemotron_h, plamo2, qwen3_5, qwen3_next) was fed
   sequence-first into `nn.Conv1d`, which expects channels-first.
