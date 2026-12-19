@@ -10,7 +10,7 @@ For meaningful output, pass a real model instead, e.g.:
     python examples/quickstart.py HuggingFaceTB/SmolLM2-135M-Instruct
 
 Usage:
-    python examples/quickstart.py [model_id] [--chat]
+    python examples/quickstart.py [model_id] [--chat] [--device cpu|cuda|mps|tpu|auto]
 """
 
 import argparse
@@ -30,6 +30,14 @@ def main() -> int:
         help="Hugging Face model id or local path",
     )
     parser.add_argument("--chat", action="store_true", help="use the chat API")
+    parser.add_argument(
+        "--device",
+        default="cpu",
+        choices=["cpu", "cuda", "mps", "tpu", "auto"],
+        help="device to run on (default cpu; cuda/mps/tpu are "
+        "unverified on real hardware in our tests, and asking for "
+        "an unavailable device is an error, not a CPU fallback)",
+    )
     parser.add_argument("--max-tokens", type=int, default=32)
     args = parser.parse_args()
 
@@ -40,7 +48,7 @@ def main() -> int:
         print("Install the runtime deps, then run `llmforge doctor` to check.")
         return 1
 
-    engine = InferenceEngine(args.model, device="cpu")
+    engine = InferenceEngine(args.model, device=args.device)
 
     if args.chat:
         messages = [

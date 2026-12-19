@@ -118,6 +118,11 @@ This is the Next version in development. The latest release is
   materialised repeat/tril/cumsum over the whole matrix; on this
   machine that took a (1, 8, 256) masked segsum from about
   15.7 ms to about 6.3 ms. No real SSM checkpoint has run yet.
+- `llmforge doctor` now warns when transformers is older than
+  the `transformers>=5.0.0` pyproject asks for, and reports not
+  ready instead of ready-then-weird-error. `examples/quickstart.py`
+  takes `--device cpu|cuda|mps|tpu|auto` (default cpu) instead of
+  hardcoding CPU.
 - Conv1d layout in eight model families (jamba, kimi_linear, lfm2,
   lfm2_moe, nemotron_h, plamo2, qwen3_5, qwen3_next) was fed
   sequence-first into `nn.Conv1d`, which expects channels-first.
