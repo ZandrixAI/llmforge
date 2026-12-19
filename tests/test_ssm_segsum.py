@@ -67,6 +67,64 @@ class TestSegsum(unittest.TestCase):
         self.assertTrue(torch.allclose(state, state_m, atol=1e-4, rtol=1e-4))
 
 
+    def _recurrence(self, args, state=None):
+        # Independent step-by-step reference. Head i belongs to
+        # group i // (h // g), the mamba2 grouping.
+        from llmforge.models.ssm import compute_dt
+
+        x, A_log, B, C, D, dt, dt_bias = args
+        b, l, h, dh = x.shape
+        g, d = B.shape[2], B.shape[3]
+        dtc = compute_dt(dt, dt_bias, (0.001, 100.0))
+        A = -torch.exp(A_log)
+        S = torch.zeros(b, h, dh, d) if state is None else state.clone()
+        ys = []
+        for i in range(l):
+            decay = torch.exp(dtc[:, i] * A)
+            Br = B[:, i].repeat_interleave(h // g, dim=1)
+            Cr = C[:, i].repeat_interleave(h // g, dim=1)
+            S = S * decay[:, :, None, None] + (
+                dtc[:, i, :, None] * x[:, i]
+            )[:, :, :, None] * Br[:, :, None, :]
+            ys.append(
+                torch.einsum("bhpd,bhd->bhp", S, Cr) + x[:, i] * D[None, :, None]
+            )
+        return torch.stack(ys, 1), S
+
+    def test_matches_recurrence_grouped_heads(self):
+        # h=4, g=2 in _inputs: repeats=2 with more than one group.
+        # Expanding B/C with repeat() instead of repeat_interleave()
+        # paired heads with the wrong group and was off by ~16 here.
+        args = self._inputs(7)
+        for step in (256, 2, 3):
+            y, state = ssm_attn(*args, step=step)
+            y_r, state_r = self._recurrence(args)
+            self.assertTrue(torch.allclose(y, y_r, atol=1e-4), step)
+            self.assertTrue(torch.allclose(state, state_r, atol=1e-4), step)
+
+    def test_masked_with_initial_state_matches_trimmed(self):
+        args = self._inputs(6)
+        _, state0 = ssm_attn(*args)
+        state0 = state0 * 0.5
+        y, state = ssm_attn(
+            *[a[:, 2:] if a.dim() >= 3 else a for a in args], state=state0
+        )
+        mask = torch.tensor([[False, False, True, True, True, True]])
+        y_m, state_m = ssm_attn(*args, mask=mask, state=state0)
+        self.assertTrue(torch.allclose(y, y_m[:, 2:], atol=1e-4))
+        self.assertTrue(torch.allclose(state, state_m, atol=1e-4))
+
+        y4, state4 = ssm_attn(
+            *[a[:, :4] if a.dim() >= 3 else a for a in args], state=state0
+        )
+        mask_r = torch.tensor([[True, True, True, True, False, False]])
+        y_r, state_r = ssm_attn(
+            *args, mask=mask_r, lengths=torch.tensor([4]), state=state0
+        )
+        self.assertTrue(torch.allclose(y4, y_r[:, :4], atol=1e-4))
+        self.assertTrue(torch.allclose(state4, state_r, atol=1e-4))
+
+
     def test_mamba2_block_real_ssm(self):
         from llmforge.models import mamba2
 

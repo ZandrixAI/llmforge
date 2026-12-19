@@ -12,13 +12,26 @@ def compute_dt(dt, dt_bias, time_step_limit):
 
 
 def segsum(x, mask=None):
-    l = x.shape[-1]
+    """Segment sums: ``out[..., i, j] = sum(x[..., j+1:i+1])`` for
+    ``i > j``, else 0. Entries touching a masked position are
+    ``-inf`` so ``exp(segsum(...))`` decays them to zero.
+
+    Written as a difference of prefix sums. The previous version
+    materialised an ``l x l`` repeat, triangularised it and ran a
+    cumsum over the whole matrix; the output is ``l x l`` either
+    way, but this does one cumsum over ``l`` and one broadcast
+    subtract instead of three passes over ``l x l``.
+    """
     if mask is not None:
         mask = mask.to(torch.bool).unsqueeze(1)
         x = x * mask
-    x = x[..., None].repeat(1, 1, 1, l)
-    x = torch.tril(x, -1)
-    x_segsum = torch.cumsum(x, dim=-2)
+    prefix = torch.cumsum(x, dim=-1)
+    x_segsum = prefix.unsqueeze(-1) - prefix.unsqueeze(-2)
+    l = x.shape[-1]
+    causal = torch.tril(
+        torch.ones(l, l, dtype=torch.bool, device=x.device), -1
+    )
+    x_segsum = torch.where(causal, x_segsum, torch.zeros((), dtype=x.dtype, device=x.device))
     if mask is not None:
         x_segsum = torch.where(
             mask[..., None, :] & mask[..., None], x_segsum, float("-inf")
@@ -51,10 +64,24 @@ def ssm_attn(
 
     def _step(dtx, dtA, B, C, state, mask):
         s = dtx.shape[1]
+        if mask is not None:
+            # Padded positions must not advance the state. segsum
+            # already zeroes their decay inside the chunk, but the
+            # initial-state terms below use cumsum(dtA) directly, so
+            # an unmasked dtA decayed the incoming state through the
+            # padding (left-pad) and kept decaying it after the real
+            # sequence ended (right-pad). Zero both here, once.
+            m = mask.to(torch.bool)
+            dtA = dtA * m.unsqueeze(-1)
+            dtx = dtx * m[:, :, None, None]
         B = B.permute(0, 2, 3, 1)
 
         CB = C.transpose(1, 2) @ B
-        CB = CB.repeat(1, repeats, 1, 1)
+        # Heads are grouped contiguously (head i belongs to group
+        # i // repeats), so expand groups with repeat_interleave.
+        # Plain repeat tiles [g0, g1, g0, g1], pairing heads with
+        # the wrong group's B/C whenever repeats > 1 and g > 1.
+        CB = CB.repeat_interleave(repeats, dim=1)
 
         decay = torch.exp(segsum(dtA.transpose(1, 2), mask=mask))
 
@@ -75,7 +102,7 @@ def ssm_attn(
             decay = decay[:, :, -1:, :]
 
         decay = decay.permute(0, 3, 1, 2)
-        B = B.repeat(1, h // g, 1, 1).transpose(2, 3)
+        B = B.repeat_interleave(h // g, dim=1).transpose(2, 3)
         dtxdecay = dtx * decay
         dtxdecay = dtxdecay.transpose(1, 2).transpose(2, 3)
 
