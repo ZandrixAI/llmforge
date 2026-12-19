@@ -9,8 +9,13 @@ Implements GPTQ
 
 import argparse
 
-import mlx.core as mx
-import mlx.nn as nn
+try:
+    import mlx.core as mx
+    import mlx.nn as nn
+except ImportError as _mlx_exc:
+    from llmforge.quant._guard import legacy_mlx_error
+
+    raise legacy_mlx_error('gptq', _mlx_exc) from _mlx_exc
 from .utils import tree_flatten, tree_unflatten
 from tqdm import tqdm
 
